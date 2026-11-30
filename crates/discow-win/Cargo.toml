@@ -1,0 +1,9 @@
+[package]
+name = "discow-win"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+discow-core = { path = "../discow-core" }
+trash = "5.4.0"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
