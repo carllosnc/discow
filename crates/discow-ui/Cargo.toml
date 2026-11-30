@@ -1,0 +1,12 @@
+[package]
+name = "discow-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+discow-core = { path = "../discow-core" }
+discow-win = { path = "../discow-win" }
+gpui = { version = "=0.3.14", package = "gpui-pre" }
+gpui_platform = { version = "=0.3.14", package = "gpui-pre-platform" }
+gpui-component = "0.11.0"
+rfd = "0.15"
