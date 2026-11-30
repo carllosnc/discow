@@ -5,7 +5,8 @@ use std::rc::Rc;
 use discow_core::{NodeId, NodeKind, SafetyClass, SizeTree};
 use gpui::{
     Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, PathBuilder, Pixels, Styled, canvas, div, point, px, rgba,
+    MouseMoveEvent, ParentElement, PathBuilder, Pixels, StatefulInteractiveElement, Styled, canvas,
+    div, point, px, rgba,
 };
 use gpui_component::StyledExt;
 
@@ -79,6 +80,18 @@ fn visible_sorted_children(tree: &SizeTree, parent: NodeId) -> Vec<NodeId> {
         nb.size.cmp(&na.size).then_with(|| a.0.cmp(&b.0))
     });
     children
+}
+
+/// Returns the total byte size of visible (non-deleted, non-`ProtectedSystem`) children of `scope`.
+pub fn visible_scope_bytes(tree: &SizeTree, scope: NodeId) -> u64 {
+    tree.node(scope)
+        .children
+        .iter()
+        .copied()
+        .map(|id| tree.node(id))
+        .filter(|n| !n.deleted && n.safety != SafetyClass::ProtectedSystem)
+        .map(|n| n.size)
+        .sum()
 }
 
 fn compute_sub_slices(
@@ -463,6 +476,11 @@ pub fn render_donut_chart(
         .w_full()
         .flex_1()
         .min_h(px(280.0))
+        .on_hover(cx.listener(|app, hovered: &bool, _win, cx| {
+            if !*hovered {
+                app.set_hovered_donut(None, None, cx);
+            }
+        }))
         .on_mouse_move(cx.listener(move |app, ev: &MouseMoveEvent, _win, cx| {
             let Some(bounds) = bounds_for_move.get() else {
                 return;
@@ -656,5 +674,64 @@ mod tests {
         let tree = SizeTree::new("C:\\".to_string(), PathBuf::from("C:\\"));
         let slices = compute_donut_slices(&tree, tree.root(), 6);
         assert!(slices.is_empty());
+    }
+
+    #[test]
+    fn test_visible_scope_bytes_excludes_protected_system() {
+        let mut tree = SizeTree::new("C:\\".to_string(), PathBuf::from("C:\\"));
+        let root = tree.root();
+
+        let windows = tree.add_child(
+            root,
+            "Windows".to_string(),
+            NodeKind::Directory,
+            SafetyClass::ProtectedSystem,
+            0,
+        );
+        tree.add_child(
+            windows,
+            "ntoskrnl.exe".to_string(),
+            NodeKind::File,
+            SafetyClass::ProtectedSystem,
+            5_000,
+        );
+
+        let users = tree.add_child(
+            root,
+            "Users".to_string(),
+            NodeKind::Directory,
+            SafetyClass::UserManageable,
+            0,
+        );
+        tree.add_child(
+            users,
+            "data.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            3_000,
+        );
+
+        let prog = tree.add_child(
+            root,
+            "Program Files".to_string(),
+            NodeKind::Directory,
+            SafetyClass::ReadOnlyApp,
+            0,
+        );
+        tree.add_child(
+            prog,
+            "app.exe".to_string(),
+            NodeKind::File,
+            SafetyClass::ReadOnlyApp,
+            2_000,
+        );
+
+        tree.finalize_aggregates();
+
+        assert_eq!(visible_scope_bytes(&tree, root), 5_000);
+        let slices = compute_donut_slices(&tree, root, 6);
+        assert_eq!(slices.len(), 2);
+        assert!((slices[0].fraction - 0.6).abs() < 1e-5);
+        assert!((slices[1].fraction - 0.4).abs() < 1e-5);
     }
 }

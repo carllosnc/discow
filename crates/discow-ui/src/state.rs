@@ -280,6 +280,9 @@ impl DiscowApp {
         self.cleanup_targets.clear();
         self.current_node = NodeId(0);
         self.last_progress = None;
+        self.hovered_donut_slice = None;
+        self.hovered_donut_subslice = None;
+        self.pending_delete = None;
         self.status_message = Some(format!("Scanning {}...", root.display()));
         cx.notify();
 

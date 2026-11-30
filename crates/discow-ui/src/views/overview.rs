@@ -5,7 +5,9 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 
-use crate::charts::donut::{DonutChartProps, compute_donut_slices, render_donut_chart};
+use crate::charts::donut::{
+    DonutChartProps, compute_donut_slices, render_donut_chart, visible_scope_bytes,
+};
 use crate::charts::stacked_bar::render_stacked_bar_chart;
 use crate::state::{ChartMode, DiscowApp, ScanState};
 use crate::theme::{DiscowTheme, format_bytes};
@@ -21,7 +23,7 @@ impl DiscowApp {
 
         let scope_node = tree.node(self.current_node);
         let scope_name = scope_node.name.clone();
-        let scope_bytes = scope_node.size;
+        let scope_bytes = visible_scope_bytes(tree, self.current_node);
         let can_navigate_up = scope_node.parent.is_some();
         let drive_total = self
             .selected_volume_info()
