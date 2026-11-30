@@ -18,7 +18,6 @@ impl DiscowTheme {
     pub const COLOR_CLEANABLE: u32 = 0xF59E0B;
     pub const COLOR_READONLY: u32 = 0x64748B;
     pub const COLOR_FREE: u32 = 0x10B981;
-    #[allow(dead_code)]
     pub const COLOR_DANGER: u32 = 0xEF4444;
 
     pub fn color(hex: u32) -> Hsla {
