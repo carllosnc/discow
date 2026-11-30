@@ -11,7 +11,7 @@ use discow_core::{
     CapacitySegments, CleanableCategory, CleanupTarget, DiskScanner, NodeId, SafetyClass,
     ScanEvent, ScanProgress, SizeTree, VolumeInfo, collect_cleanup_targets,
 };
-use discow_win::{DeleteOutcome, WinParallelScanner, list_volumes, move_to_recycle_bin, open_in_explorer};
+use discow_win::{WinParallelScanner, list_volumes, open_in_explorer, trash_path};
 use gpui::{AsyncApp, Bounds, Context, Pixels, UniformListScrollHandle, WeakEntity};
 
 use crate::theme::format_bytes;
@@ -46,8 +46,7 @@ pub struct PendingDelete {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteWarning {
-    pub path: PathBuf,
-    pub reason: String,
+    pub rejections: Vec<(PathBuf, String)>,
 }
 
 pub struct DiscowApp {
@@ -59,6 +58,7 @@ pub struct DiscowApp {
     pub active_tab: ActiveTab,
     pub chart_mode: ChartMode,
     pub scan_state: ScanState,
+    pub is_deleting: bool,
     pub cancel_flag: Option<Arc<AtomicBool>>,
     pub cleanup_targets: Vec<CleanupTarget>,
     pub selected_cleanup_targets: HashSet<NodeId>,
@@ -92,6 +92,7 @@ impl DiscowApp {
             active_tab: ActiveTab::Overview,
             chart_mode: ChartMode::Donut,
             scan_state: ScanState::Idle,
+            is_deleting: false,
             cancel_flag: None,
             cleanup_targets: Vec::new(),
             selected_cleanup_targets: HashSet::new(),
@@ -117,6 +118,39 @@ impl DiscowApp {
         self.volumes.get(self.selected_volume)
     }
 
+    pub fn volume_for_path(&self, path: &Path) -> Option<&VolumeInfo> {
+        let path_norm = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        self.volumes
+            .iter()
+            .filter(|v| {
+                let root_norm = v
+                    .root
+                    .to_string_lossy()
+                    .replace('/', "\\")
+                    .to_ascii_lowercase();
+                path_norm.starts_with(&root_norm)
+            })
+            .max_by_key(|v| v.root.as_os_str().len())
+    }
+
+    pub fn refresh_volumes_preserving_selection(&mut self, new_volumes: Vec<VolumeInfo>) {
+        let prev_root = self
+            .selected_volume_info()
+            .map(|v| v.root.to_string_lossy().into_owned());
+        self.volumes = new_volumes;
+        self.selected_volume = prev_root
+            .and_then(|root| {
+                self.volumes
+                    .iter()
+                    .position(|v| v.root.to_string_lossy().eq_ignore_ascii_case(&root))
+            })
+            .or_else(|| self.volumes.iter().position(|v| v.is_system_drive))
+            .unwrap_or(0);
+    }
+
     pub fn reclaimable_bytes(&self) -> u64 {
         self.cleanup_targets.iter().map(|t| t.size).sum()
     }
@@ -127,7 +161,7 @@ impl DiscowApp {
             && self.scan_is_full_drive
             && let Some(tree) = &self.tree
         {
-            let manageable = tree.node(tree.root()).size;
+            let manageable = tree.manageable_bytes();
             return Some(vol.segments(Some(manageable)));
         }
         Some(vol.segments(None))
@@ -165,6 +199,7 @@ impl DiscowApp {
         self.selected_cleanup_targets.clear();
         self.explorer_expanded.clear();
         self.scan_state = ScanState::Idle;
+        self.is_deleting = false;
         self.last_progress = None;
         self.status_message = None;
         self.hovered_donut_slice = None;
@@ -243,6 +278,9 @@ impl DiscowApp {
     }
 
     pub fn request_batch_delete(&mut self, ids: Vec<NodeId>, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
         let Some(tree) = &self.tree else {
             return;
         };
@@ -279,62 +317,119 @@ impl DiscowApp {
     }
 
     pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
         let Some(pending) = self.pending_delete.take() else {
             return;
         };
-        let Some(tree) = &mut self.tree else {
+        let Some(tree) = &self.tree else {
             cx.notify();
             return;
         };
 
-        let mut total_reclaimed = 0u64;
-        let mut deleted_count = 0usize;
-        let mut first_rejection: Option<DeleteWarning> = None;
+        let targets: Vec<(NodeId, PathBuf)> = pending
+            .targets
+            .into_iter()
+            .filter(|&id| {
+                let node = tree.node(id);
+                !node.deleted
+                    && !matches!(
+                        node.safety,
+                        SafetyClass::ProtectedSystem | SafetyClass::ReadOnlyApp
+                    )
+            })
+            .map(|id| (id, tree.full_path(id)))
+            .collect();
 
-        for id in pending.targets {
-            match move_to_recycle_bin(tree, id) {
-                DeleteOutcome::MovedToRecycleBin { reclaimed_bytes } => {
-                    total_reclaimed = total_reclaimed.saturating_add(reclaimed_bytes);
-                    deleted_count += 1;
-                    self.selected_cleanup_targets.remove(&id);
-                    self.explorer_expanded.remove(&id);
+        if targets.is_empty() {
+            cx.notify();
+            return;
+        }
+
+        let generation = self.scan_generation;
+        self.is_deleting = true;
+        self.status_message = Some("Moving items to Recycle Bin...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+            let (succeeded, rejections, refreshed_volumes) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut succeeded = Vec::new();
+                    let mut rejections = Vec::new();
+                    for (id, path) in targets {
+                        match trash_path(&path) {
+                            Ok(()) => succeeded.push(id),
+                            Err(reason) => rejections.push((path, reason)),
+                        }
+                    }
+                    let volumes = list_volumes();
+                    (succeeded, rejections, volumes)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.scan_generation != generation {
+                    return;
                 }
-                DeleteOutcome::RecycleBinRejected { path, reason } => {
-                    if first_rejection.is_none() {
-                        first_rejection = Some(DeleteWarning { path, reason });
+                app.is_deleting = false;
+                app.refresh_volumes_preserving_selection(refreshed_volumes);
+
+                let mut total_reclaimed = 0u64;
+                let mut deleted_count = 0usize;
+
+                if let Some(tree) = &mut app.tree {
+                    for id in succeeded {
+                        if let Ok(reclaimed_bytes) = tree.mark_deleted(id) {
+                            total_reclaimed = total_reclaimed.saturating_add(reclaimed_bytes);
+                            deleted_count += 1;
+                            app.selected_cleanup_targets.remove(&id);
+                            app.explorer_expanded.remove(&id);
+                        }
+                    }
+
+                    if deleted_count > 0 {
+                        app.cleanup_targets = collect_cleanup_targets(tree);
+                        let active_target_ids: HashSet<NodeId> =
+                            app.cleanup_targets.iter().map(|t| t.node_id).collect();
+                        app.selected_cleanup_targets
+                            .retain(|id| active_target_ids.contains(id));
+
+                        while tree.node(app.current_node).deleted {
+                            if let Some(parent) = tree.node(app.current_node).parent {
+                                app.current_node = parent;
+                            } else {
+                                app.current_node = tree.root();
+                                break;
+                            }
+                        }
+
+                        app.hovered_donut_slice = None;
+                        app.hovered_donut_subslice = None;
                     }
                 }
-                DeleteOutcome::GuardBlocked(_) => {}
-            }
-        }
 
-        if deleted_count > 0 {
-            self.cleanup_targets = collect_cleanup_targets(tree);
-            let active_target_ids: HashSet<NodeId> =
-                self.cleanup_targets.iter().map(|t| t.node_id).collect();
-            self.selected_cleanup_targets
-                .retain(|id| active_target_ids.contains(id));
-
-            while tree.node(self.current_node).deleted {
-                if let Some(parent) = tree.node(self.current_node).parent {
-                    self.current_node = parent;
+                app.delete_warning = if rejections.is_empty() {
+                    None
                 } else {
-                    self.current_node = tree.root();
-                    break;
-                }
-            }
-        }
+                    Some(DeleteWarning { rejections })
+                };
 
-        self.delete_warning = first_rejection;
-        if deleted_count > 0 {
-            self.status_message = Some(format!(
-                "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
-                format_bytes(total_reclaimed)
-            ));
-        } else if self.delete_warning.is_some() {
-            self.status_message = Some("Recycle Bin rejected deletion".to_string());
-        }
-        cx.notify();
+                if deleted_count > 0 {
+                    app.status_message = Some(format!(
+                        "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
+                        format_bytes(total_reclaimed)
+                    ));
+                } else if app.delete_warning.is_some() {
+                    app.status_message = Some("Recycle Bin rejected deletion".to_string());
+                } else {
+                    app.status_message = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_cleanup_target(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -462,6 +557,7 @@ impl DiscowApp {
             ..ScanProgress::default()
         });
         self.scan_is_full_drive = is_full_drive;
+        self.is_deleting = false;
         self.tree = None;
         self.cleanup_targets.clear();
         self.selected_cleanup_targets.clear();
@@ -536,6 +632,7 @@ impl DiscowApp {
                                 app.scan_state = ScanState::Idle;
                                 app.cancel_flag = None;
                                 app.status_message = None;
+                                app.refresh_volumes_preserving_selection(list_volumes());
                             }
                             ScanEvent::Cancelled => {
                                 app.scan_state = ScanState::Idle;

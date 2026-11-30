@@ -172,11 +172,17 @@ impl SizeTree {
     }
 
     pub fn top_files_recursive(&self, scope: NodeId, limit: usize) -> Vec<NodeId> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
         if limit == 0 {
             return Vec::new();
         }
 
-        let mut files = Vec::new();
+        // Keep the top `limit` files by (size desc, NodeId asc).
+        // `BinaryHeap` is a max-heap, so `(Reverse(size), id.0)` puts the worst kept
+        // candidate (smallest size, or largest NodeId on ties) at `.peek()`.
+        let mut heap: BinaryHeap<(Reverse<u64>, u32)> = BinaryHeap::with_capacity(limit);
         let mut stack = vec![scope];
         while let Some(id) = stack.pop() {
             let Some(node) = self.get_node(id) else {
@@ -186,15 +192,26 @@ impl SizeTree {
                 continue;
             }
             match node.kind {
-                NodeKind::File => files.push(id),
+                NodeKind::File => {
+                    let candidate = (Reverse(node.size), id.0);
+                    if heap.len() < limit {
+                        heap.push(candidate);
+                    } else if let Some(&worst) = heap.peek()
+                        && candidate < worst
+                    {
+                        heap.pop();
+                        heap.push(candidate);
+                    }
+                }
                 NodeKind::Directory => stack.extend(node.children.iter().copied()),
                 NodeKind::ReparsePoint => {}
             }
         }
 
-        files.sort_by(|&a, &b| self.cmp_desc_by_size(a, b));
-        files.truncate(limit);
-        files
+        heap.into_sorted_vec()
+            .into_iter()
+            .map(|(_, raw_id)| NodeId(raw_id))
+            .collect()
     }
 
     pub fn mark_deleted(&mut self, id: NodeId) -> Result<u64, DeleteGuardError> {
@@ -258,6 +275,16 @@ impl SizeTree {
             .map(|&child_id| self.node(child_id))
             .filter(|child| !child.deleted && child.safety != SafetyClass::ProtectedSystem)
             .map(|child| child.size)
+            .sum()
+    }
+
+    pub fn manageable_file_count(&self) -> u64 {
+        self.nodes[0]
+            .children
+            .iter()
+            .map(|&child_id| self.node(child_id))
+            .filter(|child| !child.deleted && child.safety != SafetyClass::ProtectedSystem)
+            .map(|child| child.file_count)
             .sum()
     }
 
@@ -579,6 +606,7 @@ mod tests {
         tree.finalize_aggregates();
 
         assert_eq!(tree.manageable_bytes(), 7_000);
+        assert_eq!(tree.manageable_file_count(), 3);
         assert_eq!(tree.top_files_recursive(root, 2), vec![video, app_dll]);
         assert_eq!(tree.top_files_recursive(root, 0), Vec::<NodeId>::new());
         assert_eq!(tree.full_path(root), PathBuf::from("D:\\"));
@@ -590,5 +618,24 @@ mod tests {
                 .join("clip.mp4")
         );
         assert_eq!(pic, tree.top_files_recursive(alice, 5)[1]);
+    }
+
+    #[test]
+    fn test_top_files_recursive_tie_breaking_bounded_heap() {
+        let mut tree = SizeTree::new("C:\\".to_string(), PathBuf::from("C:\\"));
+        let root = tree.root();
+
+        let f1 = tree.add_child(root, "f1.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 100);
+        let f2 = tree.add_child(root, "f2.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
+        let f3 = tree.add_child(root, "f3.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
+        let f4 = tree.add_child(root, "f4.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
+        let _f5 = tree.add_child(root, "f5.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 50);
+
+        tree.finalize_aggregates();
+
+        // Limit 2 with three 200-byte ties: earliest NodeIds (f2, f3) must win.
+        assert_eq!(tree.top_files_recursive(root, 2), vec![f2, f3]);
+        // Limit 4 includes f4 and f1.
+        assert_eq!(tree.top_files_recursive(root, 4), vec![f2, f3, f4, f1]);
     }
 }

@@ -276,6 +276,7 @@ fn render_explorer_row(
                     DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
                 })
                 .min_w_0()
+                .whitespace_nowrap()
                 .overflow_x_hidden()
                 .child(node.name.clone()),
         );

@@ -281,6 +281,7 @@ impl DiscowApp {
                                                     .text_color(DiscowTheme::color(
                                                         DiscowTheme::TEXT_PRIMARY,
                                                     ))
+                                                    .whitespace_nowrap()
                                                     .flex_shrink_0()
                                                     .child(name),
                                             )
@@ -291,6 +292,7 @@ impl DiscowApp {
                                                         DiscowTheme::TEXT_DIM,
                                                     ))
                                                     .min_w_0()
+                                                    .whitespace_nowrap()
                                                     .overflow_x_hidden()
                                                     .child(path_str),
                                             ),
@@ -314,6 +316,7 @@ impl DiscowApp {
                                             .text_color(DiscowTheme::color(
                                                 DiscowTheme::TEXT_MUTED,
                                             ))
+                                            .cursor_pointer()
                                             .opacity(0.0)
                                             .group_hover(group_name, |s| s.opacity(1.0))
                                             .hover(|s| {

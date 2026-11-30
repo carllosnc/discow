@@ -191,15 +191,87 @@ impl DiscowApp {
         warning: &DeleteWarning,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let path_for_explorer = warning.path.clone();
-        let path_display = warning.path.to_string_lossy().into_owned();
-        let reason_display = warning.reason.clone();
+        let count = warning.rejections.len();
+        let title = if count == 1 {
+            "Recycle Bin Could Not Accept Item".to_string()
+        } else {
+            format!("Recycle Bin Could Not Accept {count} Items")
+        };
+        let subtitle = if count == 1 {
+            "The item was not deleted. Discow never permanently deletes files."
+        } else {
+            "These items were not deleted. Discow never permanently deletes files."
+        };
+
+        let mut list = div()
+            .id("reject-delete-list")
+            .flex()
+            .flex_col()
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .border_b_1()
+            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE));
+
+        for (idx, (path, reason)) in warning.rejections.iter().enumerate() {
+            let path_for_explorer = path.clone();
+            let path_display = path.to_string_lossy().into_owned();
+
+            let mut row = div()
+                .id(SharedString::from(format!("reject-item-{idx}")))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_4()
+                .py_2();
+
+            if idx > 0 {
+                row = row
+                    .border_t_1()
+                    .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE));
+            }
+
+            list = list.child(
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
+                                .overflow_x_hidden()
+                                .child(path_display),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
+                                .child(format!("Reason: {reason}")),
+                        ),
+                )
+                .child(render_modal_button(
+                    SharedString::from(format!("warning-open-explorer-btn-{idx}")),
+                    "Open in Explorer".to_string(),
+                    false,
+                    true,
+                    cx.listener(move |app, _ev, _win, cx| {
+                        app.open_path_in_explorer(&path_for_explorer, cx);
+                    }),
+                )),
+            );
+        }
 
         let dialog = div()
             .id("reject-delete-dialog")
             .flex()
             .flex_col()
-            .w(px(520.0))
+            .w(px(560.0))
             .max_w(relative(0.9))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
             .border_1()
@@ -223,38 +295,16 @@ impl DiscowApp {
                             .text_sm()
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::COLOR_DANGER))
-                            .child("Recycle Bin Could Not Accept Item"),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                            .child("The item was not deleted. Discow never permanently deletes files."),
+                            .child(subtitle),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                            .child(path_display),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                            .child(format!("Reason: {reason_display}")),
-                    ),
-            )
+            .child(list)
             .child(
                 div()
                     .flex()
@@ -264,15 +314,6 @@ impl DiscowApp {
                     .gap_2()
                     .px_4()
                     .py_3()
-                    .child(render_modal_button(
-                        "warning-open-explorer-btn",
-                        "Open in Explorer".to_string(),
-                        false,
-                        true,
-                        cx.listener(move |app, _ev, _win, cx| {
-                            app.open_path_in_explorer(&path_for_explorer, cx);
-                        }),
-                    ))
                     .child(render_modal_button(
                         "warning-close-btn",
                         "Close".to_string(),
@@ -313,7 +354,7 @@ fn render_modal_backdrop(
 }
 
 fn render_modal_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: String,
     danger: bool,
     primary: bool,

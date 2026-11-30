@@ -26,7 +26,7 @@ impl DiscowApp {
         let scope_bytes = visible_scope_bytes(tree, self.current_node);
         let can_navigate_up = scope_node.parent.is_some();
         let drive_total = self
-            .selected_volume_info()
+            .volume_for_path(&tree.full_path(tree.root()))
             .map(|v| v.total_bytes)
             .filter(|&b| b > 0);
 
@@ -361,6 +361,7 @@ fn render_ranking_row(
                 .text_xs()
                 .font_medium()
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
+                .whitespace_nowrap()
                 .overflow_x_hidden()
                 .child(node.name.clone()),
         );

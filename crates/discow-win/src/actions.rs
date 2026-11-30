@@ -11,6 +11,12 @@ pub enum DeleteOutcome {
     GuardBlocked(DeleteGuardError),
 }
 
+/// Moves `path` to the Windows Recycle Bin.
+/// Never falls back to permanent deletion (`fs::remove_*`).
+pub fn trash_path(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|err| err.to_string())
+}
+
 /// Moves a `SizeTree` node to the Windows Recycle Bin after enforcing safety guards.
 /// Never falls back to permanent deletion (`fs::remove_*`).
 pub fn move_to_recycle_bin(tree: &mut SizeTree, id: NodeId) -> DeleteOutcome {
@@ -29,15 +35,12 @@ pub fn move_to_recycle_bin(tree: &mut SizeTree, id: NodeId) -> DeleteOutcome {
     }
 
     let path = tree.full_path(id);
-    match trash::delete(&path) {
+    match trash_path(&path) {
         Ok(()) => match tree.mark_deleted(id) {
             Ok(reclaimed_bytes) => DeleteOutcome::MovedToRecycleBin { reclaimed_bytes },
             Err(err) => DeleteOutcome::GuardBlocked(err),
         },
-        Err(err) => DeleteOutcome::RecycleBinRejected {
-            path,
-            reason: err.to_string(),
-        },
+        Err(reason) => DeleteOutcome::RecycleBinRejected { path, reason },
     }
 }
 

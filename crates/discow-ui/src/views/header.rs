@@ -318,40 +318,47 @@ impl DiscowApp {
 
     /// Renders the bottom status bar separated by a 1px hairline border.
     pub fn render_status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let left_text = match &self.scan_state {
-            ScanState::Scanning(progress) => format!(
-                "Scanning: {} files ({}) — {}",
-                progress.files_scanned,
-                format_bytes(progress.bytes_scanned),
-                progress.current_path.display()
-            ),
-            ScanState::Error(err) => format!("Error: {err}"),
-            ScanState::Idle => {
-                if let Some(tree) = &self.tree {
-                    let root = tree.node(tree.root());
-                    let skipped = self
-                        .last_progress
-                        .as_ref()
-                        .map(|p| p.skipped_access_denied)
-                        .unwrap_or(0);
-                    if skipped > 0 {
-                        format!(
-                            "Ready — {} in {} files ({} access-denied skipped)",
-                            format_bytes(root.size),
-                            root.file_count,
-                            skipped
-                        )
+        let left_text = if self.is_deleting {
+            self.status_message
+                .clone()
+                .unwrap_or_else(|| "Moving items to Recycle Bin...".to_string())
+        } else {
+            match &self.scan_state {
+                ScanState::Scanning(progress) => format!(
+                    "Scanning: {} files ({}) — {}",
+                    progress.files_scanned,
+                    format_bytes(progress.bytes_scanned),
+                    progress.current_path.display()
+                ),
+                ScanState::Error(err) => format!("Error: {err}"),
+                ScanState::Idle => {
+                    if let Some(tree) = &self.tree {
+                        let manageable_bytes = tree.manageable_bytes();
+                        let manageable_files = tree.manageable_file_count();
+                        let skipped = self
+                            .last_progress
+                            .as_ref()
+                            .map(|p| p.skipped_access_denied)
+                            .unwrap_or(0);
+                        if skipped > 0 {
+                            format!(
+                                "Ready — {} in {} files ({} access-denied skipped)",
+                                format_bytes(manageable_bytes),
+                                manageable_files,
+                                skipped
+                            )
+                        } else {
+                            format!(
+                                "Ready — {} in {} files",
+                                format_bytes(manageable_bytes),
+                                manageable_files
+                            )
+                        }
+                    } else if let Some(msg) = &self.status_message {
+                        msg.clone()
                     } else {
-                        format!(
-                            "Ready — {} in {} files",
-                            format_bytes(root.size),
-                            root.file_count
-                        )
+                        "Ready — select a drive or folder to scan".to_string()
                     }
-                } else if let Some(msg) = &self.status_message {
-                    msg.clone()
-                } else {
-                    "Ready — select a drive or folder to scan".to_string()
                 }
             }
         };

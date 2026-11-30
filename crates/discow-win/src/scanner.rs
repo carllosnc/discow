@@ -38,8 +38,24 @@ impl DiskScanner for WinParallelScanner {
         root: PathBuf,
         is_system_drive: bool,
         cancel: Arc<AtomicBool>,
-        mut on_event: Box<dyn FnMut(ScanEvent) + Send>,
+        on_event: Box<dyn FnMut(ScanEvent) + Send>,
     ) {
+        let classifier = SafetyClassifier;
+        scan_with_classifier(root, is_system_drive, cancel, on_event, move |path, sys| {
+            classifier.classify_path(path, sys)
+        });
+    }
+}
+
+fn scan_with_classifier<F>(
+    root: PathBuf,
+    is_system_drive: bool,
+    cancel: Arc<AtomicBool>,
+    mut on_event: Box<dyn FnMut(ScanEvent) + Send>,
+    classify: F,
+) where
+    F: Fn(&std::path::Path, bool) -> SafetyClass + Send + Sync,
+{
         if cancel.load(Ordering::Relaxed) {
             on_event(ScanEvent::Cancelled);
             return;
@@ -75,7 +91,6 @@ impl DiskScanner for WinParallelScanner {
         std::thread::scope(|scope| {
             for _ in 0..worker_count {
                 scope.spawn(|| {
-                    let classifier = SafetyClassifier;
                     loop {
                         let task = {
                             let mut state = work_lock.lock().expect("work_lock poisoned");
@@ -133,8 +148,7 @@ impl DiskScanner for WinParallelScanner {
 
                                     let child_path = entry.path();
                                     let name = entry.file_name().to_string_lossy().into_owned();
-                                    let safety =
-                                        classifier.classify_path(&child_path, is_system_drive);
+                                    let safety = classify(&child_path, is_system_drive);
                                     let attrs = metadata.file_attributes();
 
                                     if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -146,12 +160,17 @@ impl DiskScanner for WinParallelScanner {
                                             dir_path: None,
                                         });
                                     } else if metadata.is_dir() {
+                                        let dir_path = if safety == SafetyClass::ProtectedSystem {
+                                            None
+                                        } else {
+                                            Some(child_path)
+                                        };
                                         discovered.push(DiscoveredChild {
                                             name,
                                             kind: NodeKind::Directory,
                                             safety,
                                             size: 0,
-                                            dir_path: Some(child_path),
+                                            dir_path,
                                         });
                                     } else {
                                         let size = metadata.len();
@@ -238,7 +257,6 @@ impl DiskScanner for WinParallelScanner {
         let mut tree = tree.into_inner().expect("tree lock poisoned");
         tree.finalize_aggregates();
         on_event(ScanEvent::Finished(tree));
-    }
 }
 
 #[cfg(test)]
@@ -365,6 +383,62 @@ mod tests {
         assert!(
             !events.iter().any(|ev| matches!(ev, ScanEvent::Finished(_))),
             "did not expect ScanEvent::Finished when cancelled"
+        );
+    }
+
+    #[test]
+    fn test_scanner_skips_descending_into_protected_system_dirs() {
+        let guard = unique_temp_dir("protected");
+        let root = guard.path.clone();
+        let protected = root.join("ProtectedDir");
+        let normal = root.join("NormalDir");
+        fs::create_dir_all(&protected).expect("create protected dir");
+        fs::create_dir_all(&normal).expect("create normal dir");
+        fs::write(protected.join("secret.sys"), vec![0u8; 500]).expect("write protected file");
+        fs::write(normal.join("user.bin"), vec![0u8; 120]).expect("write normal file");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+
+        scan_with_classifier(
+            root,
+            true,
+            cancel,
+            Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }),
+            |path, _is_sys| {
+                if path.file_name().and_then(|n| n.to_str()) == Some("ProtectedDir") {
+                    SafetyClass::ProtectedSystem
+                } else {
+                    SafetyClass::UserManageable
+                }
+            },
+        );
+
+        let tree = rx
+            .try_iter()
+            .find_map(|ev| match ev {
+                ScanEvent::Finished(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected ScanEvent::Finished");
+
+        let root_node = tree.node(tree.root());
+        assert_eq!(root_node.size, 120);
+        assert_eq!(root_node.file_count, 1);
+
+        let protected_node = root_node
+            .children
+            .iter()
+            .map(|&id| tree.node(id))
+            .find(|n| n.name == "ProtectedDir")
+            .expect("expected ProtectedDir node to be recorded");
+        assert_eq!(protected_node.safety, SafetyClass::ProtectedSystem);
+        assert_eq!(protected_node.size, 0);
+        assert!(
+            protected_node.children.is_empty(),
+            "ProtectedSystem directory should not be traversed"
         );
     }
 }
