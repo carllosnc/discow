@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod charts;
 mod state;
 mod theme;
 mod views;
@@ -22,12 +23,21 @@ impl Render for DiscowApp {
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
             .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
             .child(self.render_header(cx))
-            .child(self.render_body_placeholder(cx))
+            .child(self.render_active_tab(cx))
             .child(self.render_status_bar(cx))
     }
 }
 
 impl DiscowApp {
+    fn render_active_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.active_tab {
+            ActiveTab::Overview => self.render_overview(cx).into_any_element(),
+            ActiveTab::QuickCleanup | ActiveTab::Explorer => {
+                self.render_body_placeholder(cx).into_any_element()
+            }
+        }
+    }
+
     fn render_body_placeholder(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         let tab_title = match self.active_tab {
             ActiveTab::Overview => "Overview",

@@ -1,15 +1,17 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use discow_core::{
-    CapacitySegments, CleanupTarget, DiskScanner, NodeId, ScanEvent, ScanProgress, SizeTree,
-    VolumeInfo, collect_cleanup_targets,
+    CapacitySegments, CleanupTarget, DiskScanner, NodeId, SafetyClass, ScanEvent, ScanProgress,
+    SizeTree, VolumeInfo, collect_cleanup_targets,
 };
-use discow_win::{WinParallelScanner, list_volumes};
-use gpui::{AsyncApp, Context, WeakEntity};
+use discow_win::{WinParallelScanner, list_volumes, open_in_explorer};
+use gpui::{AsyncApp, Bounds, Context, Pixels, WeakEntity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTab {
@@ -19,7 +21,6 @@ pub enum ActiveTab {
     Explorer,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChartMode {
     #[default]
@@ -42,13 +43,16 @@ pub struct DiscowApp {
     pub scan_is_full_drive: bool,
     pub current_node: NodeId,
     pub active_tab: ActiveTab,
-    #[allow(dead_code)]
     pub chart_mode: ChartMode,
     pub scan_state: ScanState,
     pub cancel_flag: Option<Arc<AtomicBool>>,
     pub cleanup_targets: Vec<CleanupTarget>,
     pub status_message: Option<String>,
     pub last_progress: Option<ScanProgress>,
+    pub hovered_donut_slice: Option<usize>,
+    pub hovered_donut_subslice: Option<(usize, usize)>,
+    pub pending_delete: Option<NodeId>,
+    pub donut_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     scan_generation: u64,
 }
 
@@ -73,6 +77,10 @@ impl DiscowApp {
             cleanup_targets: Vec::new(),
             status_message: None,
             last_progress: None,
+            hovered_donut_slice: None,
+            hovered_donut_subslice: None,
+            pending_delete: None,
+            donut_bounds: Rc::new(Cell::new(None)),
             scan_generation: 0,
         }
     }
@@ -133,6 +141,9 @@ impl DiscowApp {
         self.scan_state = ScanState::Idle;
         self.last_progress = None;
         self.status_message = None;
+        self.hovered_donut_slice = None;
+        self.hovered_donut_subslice = None;
+        self.pending_delete = None;
         cx.notify();
     }
 
@@ -143,10 +154,24 @@ impl DiscowApp {
         }
     }
 
-    #[allow(dead_code)]
     pub fn set_chart_mode(&mut self, mode: ChartMode, cx: &mut Context<Self>) {
         if self.chart_mode != mode {
             self.chart_mode = mode;
+            self.hovered_donut_slice = None;
+            self.hovered_donut_subslice = None;
+            cx.notify();
+        }
+    }
+
+    pub fn set_hovered_donut(
+        &mut self,
+        slice: Option<usize>,
+        subslice: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hovered_donut_slice != slice || self.hovered_donut_subslice != subslice {
+            self.hovered_donut_slice = slice;
+            self.hovered_donut_subslice = subslice;
             cx.notify();
         }
     }
@@ -154,18 +179,50 @@ impl DiscowApp {
     pub fn navigate_to(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if self.tree.is_some() && self.current_node != id {
             self.current_node = id;
+            self.hovered_donut_slice = None;
+            self.hovered_donut_subslice = None;
             cx.notify();
         }
     }
 
-    #[allow(dead_code)]
     pub fn navigate_up(&mut self, cx: &mut Context<Self>) {
         if let Some(tree) = &self.tree
             && let Some(parent) = tree.node(self.current_node).parent
         {
             self.current_node = parent;
+            self.hovered_donut_slice = None;
+            self.hovered_donut_subslice = None;
             cx.notify();
         }
+    }
+
+    pub fn open_node_in_explorer(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let path = tree.full_path(id);
+        if let Err(err) = open_in_explorer(&path) {
+            self.status_message = Some(format!("Failed to open Explorer: {err}"));
+            cx.notify();
+        }
+    }
+
+    pub fn request_delete(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let node = tree.node(id);
+        if node.deleted
+            || matches!(
+                node.safety,
+                SafetyClass::ProtectedSystem | SafetyClass::ReadOnlyApp
+            )
+        {
+            return;
+        }
+        self.pending_delete = Some(id);
+        self.status_message = Some(format!("Delete requested: {}", node.name));
+        cx.notify();
     }
 
     pub fn start_scan_drive(&mut self, cx: &mut Context<Self>) {
