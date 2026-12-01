@@ -154,8 +154,6 @@ impl DiscowApp {
             .w_full()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_SIDEBAR))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(header)
             .child(list)
@@ -243,8 +241,6 @@ impl DiscowApp {
             .gap_3()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_SIDEBAR))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .child(
                 div()
                     .flex()
@@ -298,11 +294,7 @@ impl DiscowApp {
             .child(empty_btn)
     }
 
-    fn render_sidebar_drive_item(
-        &self,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_sidebar_drive_item(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let vol = &self.volumes[index];
         let selected = index == self.selected_volume;
         let is_scanning = self.is_volume_scanning(index);
@@ -415,10 +407,12 @@ impl DiscowApp {
                                     11.0,
                                     DiscowTheme::color(DiscowTheme::COLOR_USER),
                                 )
-                                .with_timed_transformation(TimedTransformation::rotation(
-                                    Duration::from_millis(850),
-                                    Transformation::default(),
-                                )),
+                                .with_timed_transformation(
+                                    TimedTransformation::rotation(
+                                        Duration::from_millis(850),
+                                        Transformation::default(),
+                                    ),
+                                ),
                             )
                             .child(
                                 div()

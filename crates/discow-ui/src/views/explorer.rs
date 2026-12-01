@@ -115,8 +115,6 @@ impl DiscowApp {
                 .w_full()
                 .rounded(px(DiscowTheme::SECTION_RADIUS))
                 .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-                .border_1()
-                .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
                 .overflow_hidden()
                 .child(header)
                 .child(
@@ -161,8 +159,6 @@ impl DiscowApp {
             .w_full()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(header)
             .child(list)

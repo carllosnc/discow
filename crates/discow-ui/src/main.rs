@@ -7,8 +7,8 @@ mod theme;
 mod views;
 
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    App, AppContext, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    Styled, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
 use crate::icons::DiscowAssets;
@@ -20,6 +20,34 @@ impl Render for DiscowApp {
         let gap = px(DiscowTheme::SECTION_GAP);
 
         div()
+            .id("discow-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, _win, cx| {
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+
+                if key == "escape" && app.delete_modal.is_some() {
+                    app.dismiss_delete_modal(cx);
+                    return;
+                }
+
+                if app.delete_modal.is_some() || app.is_deleting {
+                    return;
+                }
+
+                match key {
+                    "left" if mods.alt => {
+                        app.navigate_up(cx);
+                    }
+                    "backspace" if !mods.control && !mods.alt && !mods.shift => {
+                        app.navigate_up(cx);
+                    }
+                    "f5" => {
+                        app.refresh_volumes(cx);
+                    }
+                    _ => {}
+                }
+            }))
             .relative()
             .flex()
             .flex_col()
@@ -84,6 +112,8 @@ fn main() {
                 },
                 |window, cx| {
                     let app = cx.new(DiscowApp::new);
+                    let focus_handle = app.read(cx).focus_handle.clone();
+                    window.focus(&focus_handle, cx);
                     cx.new(|cx| gpui_component::Root::new(app, window, cx))
                 },
             )
