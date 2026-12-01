@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 
+use crate::icons::{PhosphorIcon, icon};
 use crate::state::DiscowApp;
 use crate::theme::{DiscowTheme, format_bytes};
 
@@ -23,7 +24,7 @@ const SLICE_PALETTE: &[u32] = &[
     0x14B8A6,
     0xF97316,
 ];
-const OTHER_SLICE_COLOR: u32 = 0x334155;
+const OTHER_SLICE_COLOR: u32 = 0x404040;
 
 #[derive(Debug, Clone)]
 pub struct DonutSubSlice {
@@ -407,7 +408,7 @@ pub fn render_donut_chart(
         bounds_cell,
     } = props;
 
-    let (center_title, center_size, center_sub) =
+    let (center_title, center_readonly, center_size, center_sub, center_hint) =
         if let Some((idx, sub_idx)) = hovered_subslice
             && let Some(sub) = slices.get(idx).and_then(|s| s.children.get(sub_idx))
         {
@@ -416,48 +417,33 @@ pub fn render_donut_chart(
             } else {
                 0.0
             };
-            let title = if sub.is_readonly {
-                format!("🔒 {}", sub.label)
-            } else {
-                sub.label.clone()
-            };
             (
-                title,
+                sub.label.clone(),
+                sub.is_readonly,
                 format_bytes(sub.bytes),
-                format!("{pct:.1}% of scope ({:.1}% of parent)", sub.fraction * 100.0),
+                format!("{pct:.1}% · {:.1}% of parent", sub.fraction * 100.0),
+                None,
             )
         } else if let Some(idx) = hovered_slice
             && let Some(slice) = slices.get(idx)
         {
-            let title = if slice.is_readonly {
-                format!("🔒 {}", slice.label)
-            } else {
-                slice.label.clone()
-            };
             (
-                title,
+                slice.label.clone(),
+                slice.is_readonly,
                 format_bytes(slice.bytes),
                 format!("{:.1}% of scope", slice.fraction * 100.0),
+                None,
             )
         } else {
             let sub = drive_total_bytes
                 .filter(|&total| total > 0)
                 .map(|total| {
                     let pct = (scope_bytes as f64 / total as f64) * 100.0;
-                    if can_navigate_up {
-                        format!("{pct:.1}% of drive · click center ↑")
-                    } else {
-                        format!("{pct:.1}% of drive")
-                    }
+                    format!("{pct:.1}% of drive")
                 })
-                .unwrap_or_else(|| {
-                    if can_navigate_up {
-                        "Click center to go up".to_string()
-                    } else {
-                        "Current scope".to_string()
-                    }
-                });
-            (scope_name, format_bytes(scope_bytes), sub)
+                .unwrap_or_else(|| "Current scope".to_string());
+            let hint = can_navigate_up.then_some("Click center ↑");
+            (scope_name, false, format_bytes(scope_bytes), sub, hint)
         };
 
     let slices_for_paint = slices.clone();
@@ -588,8 +574,35 @@ pub fn render_donut_chart(
             )
             .size_full(),
         )
-        .child(
-            div()
+        .child({
+            let mut title_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .max_w(px(152.0));
+
+            if center_readonly {
+                title_row = title_row.child(icon(
+                    PhosphorIcon::LockSimple,
+                    13.0,
+                    DiscowTheme::color(DiscowTheme::TEXT_DIM),
+                ));
+            }
+
+            title_row = title_row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_center()
+                    .text_size(DiscowTheme::text_sm())
+                    .font_semibold()
+                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
+                    .child(center_title),
+            );
+
+            let mut center_col = div()
                 .absolute()
                 .inset_0()
                 .flex()
@@ -597,31 +610,42 @@ pub fn render_donut_chart(
                 .items_center()
                 .justify_center()
                 .gap(px(2.0))
+                .child(title_row)
                 .child(
                     div()
-                        .max_w(px(140.0))
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                        .overflow_x_hidden()
-                        .child(center_title),
-                )
-                .child(
-                    div()
-                        .text_base()
+                        .whitespace_nowrap()
+                        .text_center()
+                        .font_family(DiscowTheme::FONT_MONO)
+                        .text_size(DiscowTheme::text_xl())
                         .font_semibold()
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                         .child(center_size),
                 )
                 .child(
                     div()
-                        .max_w(px(150.0))
-                        .text_xs()
+                        .max_w(px(156.0))
+                        .truncate()
+                        .text_center()
+                        .font_family(DiscowTheme::FONT_MONO)
+                        .text_size(DiscowTheme::text_xs())
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                        .overflow_x_hidden()
                         .child(center_sub),
-                ),
-        )
+                );
+
+            if let Some(hint) = center_hint {
+                center_col = center_col.child(
+                    div()
+                        .max_w(px(140.0))
+                        .truncate()
+                        .text_center()
+                        .text_size(px(11.0))
+                        .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
+                        .child(hint),
+                );
+            }
+
+            center_col
+        })
 }
 
 #[cfg(test)]
