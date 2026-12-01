@@ -2,13 +2,15 @@ use std::collections::HashSet;
 
 use discow_core::{NodeId, NodeKind, SafetyClass, SizeTree};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, relative, uniform_list,
+    AnimationExt, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Transformation, div,
+    percentage, px, relative, uniform_list,
 };
 use gpui_component::StyledExt;
 
 use crate::charts::donut::visible_scope_bytes;
-use crate::state::{DiscowApp, ScanState};
+use crate::icons::{PhosphorIcon, icon};
+use crate::state::DiscowApp;
 use crate::theme::{DiscowTheme, format_bytes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +51,7 @@ impl DiscowApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(DiscowTheme::text_xs())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                             .child("NAME"),
@@ -69,35 +71,35 @@ impl DiscowApp {
                     .gap_3()
                     .child(
                         div()
-                            .w(px(84.0))
-                            .text_xs()
+                            .w(px(88.0))
+                            .text_size(DiscowTheme::text_xs())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                             .child("SHARE"),
                     )
                     .child(
                         div()
-                            .w(px(76.0))
+                            .w(px(84.0))
                             .text_right()
-                            .text_xs()
+                            .text_size(DiscowTheme::text_xs())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                             .child("SIZE"),
                     )
                     .child(
                         div()
-                            .w(px(46.0))
+                            .w(px(50.0))
                             .text_right()
-                            .text_xs()
+                            .text_size(DiscowTheme::text_xs())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                             .child("%"),
                     )
                     .child(
                         div()
-                            .w(px(64.0))
+                            .w(px(68.0))
                             .text_right()
-                            .text_xs()
+                            .text_size(DiscowTheme::text_xs())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                             .child("FILES"),
@@ -111,6 +113,11 @@ impl DiscowApp {
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .rounded(px(DiscowTheme::SECTION_RADIUS))
+                .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
+                .border_1()
+                .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+                .overflow_hidden()
                 .child(header)
                 .child(
                     div()
@@ -118,7 +125,7 @@ impl DiscowApp {
                         .flex_1()
                         .items_center()
                         .justify_center()
-                        .text_sm()
+                        .text_size(DiscowTheme::text_md())
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                         .child("No visible items in this folder"),
                 )
@@ -152,50 +159,23 @@ impl DiscowApp {
             .flex_1()
             .min_h_0()
             .w_full()
+            .rounded(px(DiscowTheme::SECTION_RADIUS))
+            .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
+            .border_1()
+            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+            .overflow_hidden()
             .child(header)
             .child(list)
             .into_any_element()
     }
 
-    fn render_explorer_empty(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, detail) = match &self.scan_state {
-            ScanState::Scanning(progress) => (
-                "Scanning...",
-                format!(
-                    "{} files ({}) — {}",
-                    progress.files_scanned,
-                    format_bytes(progress.bytes_scanned),
-                    progress.current_path.display()
-                ),
-            ),
-            ScanState::Error(err) => ("Scan failed", err.clone()),
-            ScanState::Idle => (
-                "Explorer",
-                "Click Scan Drive or Scan Folder... to browse the directory tree.".to_string(),
-            ),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .p_6()
-            .child(
-                div()
-                    .text_base()
-                    .font_semibold()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                    .child(detail),
-            )
+    fn render_explorer_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_empty_scan_state(
+            PhosphorIcon::TreeStructure,
+            "Explorer",
+            "Browse folders and files by size.",
+            cx,
+        )
     }
 }
 
@@ -222,6 +202,7 @@ fn render_explorer_row(
     let indent = 16.0 + (row.depth as f32) * 18.0;
 
     let chevron = if row.has_children {
+        let target_turn = if row.is_expanded { 0.25_f32 } else { 0.0_f32 };
         div()
             .id(SharedString::from(format!("explorer-chevron-{idx}")))
             .flex()
@@ -230,24 +211,43 @@ fn render_explorer_row(
             .w(px(16.0))
             .h(px(16.0))
             .rounded(px(3.0))
-            .text_xs()
-            .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
             .cursor_pointer()
             .hover(|s| s.bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW)))
+            .active(|s| s.opacity(0.75))
             .on_click(cx.listener(move |app, _ev, _win, cx| {
                 cx.stop_propagation();
                 app.toggle_explorer_expanded(node_id, cx);
             }))
-            .child(if row.is_expanded { "▾" } else { "▸" })
+            .child(
+                icon(
+                    PhosphorIcon::CaretRight,
+                    12.0,
+                    DiscowTheme::color(DiscowTheme::TEXT_MUTED),
+                )
+                .with_spring(
+                    ("explorer-chevron-spring", node_id.0 as usize),
+                    SpringAnimation::new(SpringConfig::new(420.0, 41.0, 1.0)).to(target_turn),
+                    |svg_el, turn| {
+                        svg_el.with_transformation(Transformation::rotate(percentage(
+                            turn.clamp(0.0, 1.0),
+                        )))
+                    },
+                ),
+            )
             .into_any_element()
     } else {
         div().w(px(16.0)).into_any_element()
     };
 
-    let kind_badge = match node.kind {
-        NodeKind::Directory => "DIR",
-        NodeKind::File => "FILE",
-        NodeKind::ReparsePoint => "LINK",
+    let kind_icon = match node.kind {
+        NodeKind::Directory => PhosphorIcon::Folder,
+        NodeKind::File => PhosphorIcon::File,
+        NodeKind::ReparsePoint => PhosphorIcon::Link,
+    };
+    let kind_color = match node.kind {
+        NodeKind::Directory => DiscowTheme::color(bar_color),
+        NodeKind::File => DiscowTheme::color(DiscowTheme::TEXT_MUTED),
+        NodeKind::ReparsePoint => DiscowTheme::color(DiscowTheme::TEXT_DIM),
     };
 
     let mut left = div()
@@ -258,17 +258,10 @@ fn render_explorer_row(
         .min_w_0()
         .flex_1()
         .child(chevron)
+        .child(icon(kind_icon, 15.0, kind_color))
         .child(
             div()
-                .w(px(30.0))
-                .text_xs()
-                .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                .flex_shrink_0()
-                .child(kind_badge),
-        )
-        .child(
-            div()
-                .text_xs()
+                .text_size(DiscowTheme::text_sm())
                 .font_medium()
                 .text_color(if is_readonly {
                     DiscowTheme::color(DiscowTheme::TEXT_MUTED)
@@ -282,13 +275,11 @@ fn render_explorer_row(
         );
 
     if is_readonly {
-        left = left.child(
-            div()
-                .text_xs()
-                .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                .flex_shrink_0()
-                .child("🔒"),
-        );
+        left = left.child(icon(
+            PhosphorIcon::LockSimple,
+            13.0,
+            DiscowTheme::color(DiscowTheme::TEXT_DIM),
+        ));
     }
 
     let mut actions = div()
@@ -301,11 +292,15 @@ fn render_explorer_row(
         .child(
             div()
                 .id(SharedString::from(format!("explorer-open-{idx}")))
-                .px_2()
-                .py(px(2.0))
-                .rounded(px(3.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py(px(3.0))
+                .rounded(px(999.0))
                 .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
-                .text_xs()
+                .text_size(DiscowTheme::text_xs())
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                 .cursor_pointer()
                 .hover(|s| s.text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)))
@@ -313,6 +308,11 @@ fn render_explorer_row(
                     cx.stop_propagation();
                     app.open_node_in_explorer(node_id, cx);
                 }))
+                .child(icon(
+                    PhosphorIcon::ArrowSquareOut,
+                    12.0,
+                    DiscowTheme::color(DiscowTheme::TEXT_MUTED),
+                ))
                 .child("Open in Explorer"),
         );
 
@@ -320,11 +320,15 @@ fn render_explorer_row(
         actions = actions.child(
             div()
                 .id(SharedString::from(format!("explorer-trash-{idx}")))
-                .px_2()
-                .py(px(2.0))
-                .rounded(px(3.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py(px(3.0))
+                .rounded(px(999.0))
                 .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
-                .text_xs()
+                .text_size(DiscowTheme::text_xs())
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                 .cursor_pointer()
                 .hover(|s| s.text_color(DiscowTheme::color(DiscowTheme::COLOR_DANGER)))
@@ -332,6 +336,11 @@ fn render_explorer_row(
                     cx.stop_propagation();
                     app.request_delete(node_id, cx);
                 }))
+                .child(icon(
+                    PhosphorIcon::Trash,
+                    12.0,
+                    DiscowTheme::color(DiscowTheme::TEXT_MUTED),
+                ))
                 .child("Trash"),
         );
     }
@@ -344,7 +353,7 @@ fn render_explorer_row(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(32.0))
+        .h(px(36.0))
         .pl(px(indent))
         .pr_4()
         .gap_3()
@@ -370,7 +379,7 @@ fn render_explorer_row(
             .child(actions)
             .child(
                 div()
-                    .w(px(84.0))
+                    .w(px(88.0))
                     .h(px(4.0))
                     .rounded(px(2.0))
                     .overflow_hidden()
@@ -384,26 +393,29 @@ fn render_explorer_row(
             )
             .child(
                 div()
-                    .w(px(76.0))
+                    .w(px(88.0))
                     .text_right()
-                    .text_xs()
+                    .font_family(DiscowTheme::FONT_MONO)
+                    .text_size(DiscowTheme::text_sm())
                     .font_semibold()
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                     .child(format_bytes(node.size)),
             )
             .child(
                 div()
-                    .w(px(46.0))
+                    .w(px(54.0))
                     .text_right()
-                    .text_xs()
+                    .font_family(DiscowTheme::FONT_MONO)
+                    .text_size(DiscowTheme::text_xs())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                     .child(pct),
             )
             .child(
                 div()
-                    .w(px(64.0))
+                    .w(px(72.0))
                     .text_right()
-                    .text_xs()
+                    .font_family(DiscowTheme::FONT_MONO)
+                    .text_size(DiscowTheme::text_xs())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                     .child(format!("{}", node.file_count)),
             ),
@@ -414,19 +426,26 @@ fn render_collapse_all_button(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let text_color = if enabled {
+        DiscowTheme::color(DiscowTheme::TEXT_MUTED)
+    } else {
+        DiscowTheme::color(DiscowTheme::TEXT_DIM)
+    };
+
     let mut btn = div()
         .id("explorer-collapse-all")
-        .px_2()
-        .py(px(1.0))
-        .rounded(px(3.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .py(px(3.0))
+        .rounded(px(999.0))
         .border_1()
         .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
-        .text_xs()
-        .text_color(if enabled {
-            DiscowTheme::color(DiscowTheme::TEXT_MUTED)
-        } else {
-            DiscowTheme::color(DiscowTheme::TEXT_DIM)
-        })
+        .text_size(DiscowTheme::text_xs())
+        .text_color(text_color)
+        .child(icon(PhosphorIcon::ArrowsInLineVertical, 12.0, text_color))
         .child("Collapse All");
 
     if enabled {
@@ -436,6 +455,7 @@ fn render_collapse_all_button(
                 s.bg(DiscowTheme::color(DiscowTheme::BG_HOVER))
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
             })
+            .active(|s| s.opacity(0.75))
             .on_click(on_click);
     }
 
