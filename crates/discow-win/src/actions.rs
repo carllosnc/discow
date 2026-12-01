@@ -2,6 +2,48 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use discow_core::{DeleteGuardError, NodeId, SafetyClass, SizeTree};
+use windows_sys::Win32::Foundation::S_OK;
+use windows_sys::Win32::UI::Shell::{
+    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHQUERYRBINFO, SHEmptyRecycleBinW,
+    SHQueryRecycleBinW,
+};
+
+/// Current item count and total size stored in the Windows Recycle Bin across all drives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecycleBinInfo {
+    pub item_count: u64,
+    pub total_bytes: u64,
+}
+
+/// Queries the Windows Recycle Bin across all mounted drives.
+pub fn query_recycle_bin() -> RecycleBinInfo {
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        i64Size: 0,
+        i64NumItems: 0,
+    };
+    let hr = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
+    if hr == S_OK {
+        RecycleBinInfo {
+            item_count: info.i64NumItems.max(0) as u64,
+            total_bytes: info.i64Size.max(0) as u64,
+        }
+    } else {
+        RecycleBinInfo::default()
+    }
+}
+
+/// Empties the Windows Recycle Bin across all drives without showing a native Windows prompt.
+pub fn empty_recycle_bin() -> Result<(), String> {
+    let flags = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+    let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), flags) };
+    // 0x8000FFFF (E_UNEXPECTED) is returned by Windows when the Recycle Bin is already empty.
+    if hr == S_OK || hr == -2147418113_i32 {
+        Ok(())
+    } else {
+        Err(format!("SHEmptyRecycleBinW failed (HRESULT 0x{:08X})", hr as u32))
+    }
+}
 
 /// Outcome of attempting to move a scanned node to the Windows Recycle Bin.
 #[derive(Debug, Clone, PartialEq, Eq)]
