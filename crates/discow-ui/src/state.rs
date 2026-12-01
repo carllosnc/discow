@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,7 +11,10 @@ use discow_core::{
     CapacitySegments, CleanableCategory, CleanupTarget, DiskScanner, NodeId, SafetyClass,
     ScanEvent, ScanProgress, SizeTree, VolumeInfo, collect_cleanup_targets,
 };
-use discow_win::{WinParallelScanner, list_volumes, open_in_explorer, trash_path};
+use discow_win::{
+    RecycleBinInfo, WinParallelScanner, empty_recycle_bin, list_volumes, open_in_explorer,
+    query_recycle_bin, trash_path,
+};
 use gpui::{AsyncApp, Bounds, Context, Pixels, UniformListScrollHandle, WeakEntity};
 
 use crate::theme::format_bytes;
@@ -40,28 +43,84 @@ pub enum ScanState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingDelete {
-    pub targets: Vec<NodeId>,
+pub enum DeleteModalState {
+    Confirm {
+        targets: Vec<NodeId>,
+    },
+    Deleting {
+        completed: usize,
+        total_count: usize,
+        reclaimed_bytes: u64,
+        total_bytes: u64,
+        current_item: String,
+    },
+    Completed {
+        deleted_count: usize,
+        reclaimed_bytes: u64,
+        rejections: Vec<(PathBuf, String)>,
+    },
+    ConfirmEmptyRecycleBin {
+        item_count: u64,
+        total_bytes: u64,
+    },
+    EmptyingRecycleBin {
+        item_count: u64,
+        total_bytes: u64,
+    },
+    EmptiedRecycleBin {
+        freed_bytes: u64,
+        item_count: u64,
+        error: Option<String>,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeleteWarning {
-    pub rejections: Vec<(PathBuf, String)>,
+enum DeleteWorkerEvent {
+    Progress {
+        completed: usize,
+        reclaimed_bytes: u64,
+        current_item: String,
+    },
+    Finished {
+        succeeded: Vec<NodeId>,
+        rejections: Vec<(PathBuf, String)>,
+        refreshed_volumes: Vec<VolumeInfo>,
+    },
+}
+
+pub struct ActiveScan {
+    pub generation: u64,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub progress: ScanProgress,
+    pub is_full_drive: bool,
+}
+
+pub struct CachedVolumeScan {
+    pub tree: SizeTree,
+    pub scan_is_full_drive: bool,
+    pub current_node: NodeId,
+    pub cleanup_targets: Vec<CleanupTarget>,
+    pub selected_cleanup_targets: HashSet<NodeId>,
+    pub cleanup_category_filter: Option<CleanableCategory>,
+    pub explorer_expanded: HashSet<NodeId>,
+    pub last_progress: Option<ScanProgress>,
 }
 
 pub struct DiscowApp {
     pub volumes: Vec<VolumeInfo>,
     pub selected_volume: usize,
+    pub recycle_bin: RecycleBinInfo,
+    pub scan_cache: HashMap<String, CachedVolumeScan>,
+    pub active_scans: HashMap<String, ActiveScan>,
+    pub scan_errors: HashMap<String, String>,
     pub tree: Option<SizeTree>,
     pub scan_is_full_drive: bool,
     pub current_node: NodeId,
     pub active_tab: ActiveTab,
     pub chart_mode: ChartMode,
-    pub scan_state: ScanState,
     pub is_deleting: bool,
-    pub cancel_flag: Option<Arc<AtomicBool>>,
     pub cleanup_targets: Vec<CleanupTarget>,
     pub selected_cleanup_targets: HashSet<NodeId>,
+    pub cleanup_category_filter: Option<CleanableCategory>,
     pub explorer_expanded: HashSet<NodeId>,
     pub explorer_scroll_handle: UniformListScrollHandle,
     pub cleanup_scroll_handle: UniformListScrollHandle,
@@ -69,10 +128,13 @@ pub struct DiscowApp {
     pub last_progress: Option<ScanProgress>,
     pub hovered_donut_slice: Option<usize>,
     pub hovered_donut_subslice: Option<(usize, usize)>,
-    pub pending_delete: Option<PendingDelete>,
-    pub delete_warning: Option<DeleteWarning>,
+    pub delete_modal: Option<DeleteModalState>,
     pub donut_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    scan_generation: u64,
+    pub refresh_anim_id: u64,
+    pub results_anim_id: u64,
+    pub modal_anim_id: u64,
+    next_scan_generation: u64,
+    tree_generation: u64,
 }
 
 impl DiscowApp {
@@ -82,20 +144,24 @@ impl DiscowApp {
             .iter()
             .position(|v| v.is_system_drive)
             .unwrap_or(0);
+        let recycle_bin = query_recycle_bin();
 
         Self {
             volumes,
             selected_volume,
+            recycle_bin,
+            scan_cache: HashMap::new(),
+            active_scans: HashMap::new(),
+            scan_errors: HashMap::new(),
             tree: None,
             scan_is_full_drive: false,
             current_node: NodeId(0),
             active_tab: ActiveTab::Overview,
             chart_mode: ChartMode::Donut,
-            scan_state: ScanState::Idle,
             is_deleting: false,
-            cancel_flag: None,
             cleanup_targets: Vec::new(),
             selected_cleanup_targets: HashSet::new(),
+            cleanup_category_filter: None,
             explorer_expanded: HashSet::new(),
             explorer_scroll_handle: UniformListScrollHandle::new(),
             cleanup_scroll_handle: UniformListScrollHandle::new(),
@@ -103,19 +169,97 @@ impl DiscowApp {
             last_progress: None,
             hovered_donut_slice: None,
             hovered_donut_subslice: None,
-            pending_delete: None,
-            delete_warning: None,
+            delete_modal: None,
             donut_bounds: Rc::new(Cell::new(None)),
-            scan_generation: 0,
+            refresh_anim_id: 0,
+            results_anim_id: 0,
+            modal_anim_id: 0,
+            next_scan_generation: 0,
+            tree_generation: 0,
         }
     }
 
+    pub fn selected_volume_key(&self) -> Option<String> {
+        self.volume_key(self.selected_volume)
+    }
+
+    pub fn is_volume_scanning(&self, index: usize) -> bool {
+        self.volume_key(index)
+            .is_some_and(|key| self.active_scans.contains_key(&key))
+    }
+
     pub fn is_scanning(&self) -> bool {
-        matches!(self.scan_state, ScanState::Scanning(_))
+        self.is_volume_scanning(self.selected_volume)
+    }
+
+    pub fn current_scan_state(&self) -> ScanState {
+        if let Some(key) = self.selected_volume_key() {
+            if let Some(scan) = self.active_scans.get(&key) {
+                return ScanState::Scanning(scan.progress.clone());
+            }
+            if let Some(err) = self.scan_errors.get(&key) {
+                return ScanState::Error(err.clone());
+            }
+        }
+        ScanState::Idle
     }
 
     pub fn selected_volume_info(&self) -> Option<&VolumeInfo> {
         self.volumes.get(self.selected_volume)
+    }
+
+    fn volume_key(&self, index: usize) -> Option<String> {
+        self.volumes
+            .get(index)
+            .map(|v| v.root.to_string_lossy().replace('/', "\\").to_ascii_lowercase())
+    }
+
+    fn save_active_scan_to_cache(&mut self) {
+        let Some(key) = self.volume_key(self.selected_volume) else {
+            return;
+        };
+        if let Some(tree) = self.tree.take() {
+            self.scan_cache.insert(
+                key,
+                CachedVolumeScan {
+                    tree,
+                    scan_is_full_drive: self.scan_is_full_drive,
+                    current_node: self.current_node,
+                    cleanup_targets: std::mem::take(&mut self.cleanup_targets),
+                    selected_cleanup_targets: std::mem::take(&mut self.selected_cleanup_targets),
+                    cleanup_category_filter: self.cleanup_category_filter.take(),
+                    explorer_expanded: std::mem::take(&mut self.explorer_expanded),
+                    last_progress: self.last_progress.take(),
+                },
+            );
+        }
+    }
+
+    fn restore_scan_from_cache(&mut self) -> bool {
+        let Some(key) = self.volume_key(self.selected_volume) else {
+            return false;
+        };
+        if let Some(cached) = self.scan_cache.remove(&key) {
+            self.tree = Some(cached.tree);
+            self.scan_is_full_drive = cached.scan_is_full_drive;
+            self.current_node = cached.current_node;
+            self.cleanup_targets = cached.cleanup_targets;
+            self.selected_cleanup_targets = cached.selected_cleanup_targets;
+            self.cleanup_category_filter = cached.cleanup_category_filter;
+            self.explorer_expanded = cached.explorer_expanded;
+            self.last_progress = cached.last_progress;
+            true
+        } else {
+            self.tree = None;
+            self.scan_is_full_drive = false;
+            self.current_node = NodeId(0);
+            self.cleanup_targets.clear();
+            self.selected_cleanup_targets.clear();
+            self.cleanup_category_filter = None;
+            self.explorer_expanded.clear();
+            self.last_progress = None;
+            false
+        }
     }
 
     pub fn volume_for_path(&self, path: &Path) -> Option<&VolumeInfo> {
@@ -134,6 +278,13 @@ impl DiscowApp {
                 path_norm.starts_with(&root_norm)
             })
             .max_by_key(|v| v.root.as_os_str().len())
+    }
+
+    pub fn refresh_volumes(&mut self, cx: &mut Context<Self>) {
+        self.refresh_anim_id = self.refresh_anim_id.wrapping_add(1);
+        self.refresh_volumes_preserving_selection(list_volumes());
+        self.recycle_bin = query_recycle_bin();
+        cx.notify();
     }
 
     pub fn refresh_volumes_preserving_selection(&mut self, new_volumes: Vec<VolumeInfo>) {
@@ -157,11 +308,18 @@ impl DiscowApp {
 
     pub fn volume_segments(&self, index: usize) -> Option<CapacitySegments> {
         let vol = self.volumes.get(index)?;
-        if index == self.selected_volume
-            && self.scan_is_full_drive
-            && let Some(tree) = &self.tree
+        if index == self.selected_volume {
+            if self.scan_is_full_drive
+                && let Some(tree) = &self.tree
+            {
+                let manageable = tree.manageable_bytes();
+                return Some(vol.segments(Some(manageable)));
+            }
+        } else if let Some(key) = self.volume_key(index)
+            && let Some(cached) = self.scan_cache.get(&key)
+            && cached.scan_is_full_drive
         {
-            let manageable = tree.manageable_bytes();
+            let manageable = cached.tree.manageable_bytes();
             return Some(vol.segments(Some(manageable)));
         }
         Some(vol.segments(None))
@@ -187,25 +345,18 @@ impl DiscowApp {
         if index >= self.volumes.len() || index == self.selected_volume {
             return;
         }
-        if let Some(flag) = self.cancel_flag.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
-        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.tree_generation = self.tree_generation.wrapping_add(1);
+        self.save_active_scan_to_cache();
         self.selected_volume = index;
-        self.tree = None;
-        self.scan_is_full_drive = false;
-        self.current_node = NodeId(0);
-        self.cleanup_targets.clear();
-        self.selected_cleanup_targets.clear();
-        self.explorer_expanded.clear();
-        self.scan_state = ScanState::Idle;
+        let restored = self.restore_scan_from_cache();
+        if restored {
+            self.results_anim_id = self.results_anim_id.wrapping_add(1);
+        }
         self.is_deleting = false;
-        self.last_progress = None;
         self.status_message = None;
         self.hovered_donut_slice = None;
         self.hovered_donut_subslice = None;
-        self.pending_delete = None;
-        self.delete_warning = None;
+        self.delete_modal = None;
         cx.notify();
     }
 
@@ -241,6 +392,7 @@ impl DiscowApp {
     pub fn navigate_to(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if self.tree.is_some() && self.current_node != id {
             self.current_node = id;
+            self.results_anim_id = self.results_anim_id.wrapping_add(1);
             self.hovered_donut_slice = None;
             self.hovered_donut_subslice = None;
             cx.notify();
@@ -252,6 +404,7 @@ impl DiscowApp {
             && let Some(parent) = tree.node(self.current_node).parent
         {
             self.current_node = parent;
+            self.results_anim_id = self.results_anim_id.wrapping_add(1);
             self.hovered_donut_slice = None;
             self.hovered_donut_subslice = None;
             cx.notify();
@@ -300,27 +453,110 @@ impl DiscowApp {
             return;
         }
 
-        self.pending_delete = Some(PendingDelete { targets: valid_ids });
+        self.modal_anim_id = self.modal_anim_id.wrapping_add(1);
+        self.delete_modal = Some(DeleteModalState::Confirm { targets: valid_ids });
         cx.notify();
     }
 
-    pub fn cancel_delete(&mut self, cx: &mut Context<Self>) {
-        if self.pending_delete.take().is_some() {
+    pub fn dismiss_delete_modal(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.delete_modal,
+            Some(DeleteModalState::Deleting { .. } | DeleteModalState::EmptyingRecycleBin { .. })
+        ) {
+            return;
+        }
+        if self.delete_modal.take().is_some() {
             cx.notify();
         }
     }
 
-    pub fn dismiss_delete_warning(&mut self, cx: &mut Context<Self>) {
-        if self.delete_warning.take().is_some() {
-            cx.notify();
+    pub fn request_empty_recycle_bin(&mut self, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
         }
+        self.recycle_bin = query_recycle_bin();
+        if self.recycle_bin.item_count == 0 && self.recycle_bin.total_bytes == 0 {
+            cx.notify();
+            return;
+        }
+        self.modal_anim_id = self.modal_anim_id.wrapping_add(1);
+        self.delete_modal = Some(DeleteModalState::ConfirmEmptyRecycleBin {
+            item_count: self.recycle_bin.item_count,
+            total_bytes: self.recycle_bin.total_bytes,
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_empty_recycle_bin(&mut self, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
+        let Some(DeleteModalState::ConfirmEmptyRecycleBin {
+            item_count,
+            total_bytes,
+        }) = self.delete_modal.take()
+        else {
+            return;
+        };
+
+        self.is_deleting = true;
+        self.delete_modal = Some(DeleteModalState::EmptyingRecycleBin {
+            item_count,
+            total_bytes,
+        });
+        self.status_message = Some("Emptying Recycle Bin...".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+            let (result, refreshed_volumes, refreshed_bin) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = empty_recycle_bin();
+                    let volumes = list_volumes();
+                    let bin = query_recycle_bin();
+                    (result, volumes, bin)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.is_deleting = false;
+                app.refresh_volumes_preserving_selection(refreshed_volumes);
+                app.recycle_bin = refreshed_bin;
+
+                match result {
+                    Ok(()) => {
+                        let freed_bytes = total_bytes.saturating_sub(refreshed_bin.total_bytes);
+                        app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                            freed_bytes,
+                            item_count,
+                            error: None,
+                        });
+                        app.status_message = Some(format!(
+                            "Emptied Recycle Bin ({} freed)",
+                            format_bytes(freed_bytes)
+                        ));
+                    }
+                    Err(err) => {
+                        app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                            freed_bytes: 0,
+                            item_count: 0,
+                            error: Some(err),
+                        });
+                        app.status_message = Some("Failed to empty Recycle Bin".to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
         if self.is_deleting {
             return;
         }
-        let Some(pending) = self.pending_delete.take() else {
+        let Some(DeleteModalState::Confirm { targets: pending_ids }) = self.delete_modal.take()
+        else {
             return;
         };
         let Some(tree) = &self.tree else {
@@ -328,8 +564,8 @@ impl DiscowApp {
             return;
         };
 
-        let targets: Vec<(NodeId, PathBuf)> = pending
-            .targets
+        let mut total_bytes = 0u64;
+        let targets: Vec<(NodeId, PathBuf, u64)> = pending_ids
             .into_iter()
             .filter(|&id| {
                 let node = tree.node(id);
@@ -339,7 +575,11 @@ impl DiscowApp {
                         SafetyClass::ProtectedSystem | SafetyClass::ReadOnlyApp
                     )
             })
-            .map(|id| (id, tree.full_path(id)))
+            .map(|id| {
+                let size = tree.node(id).size;
+                total_bytes = total_bytes.saturating_add(size);
+                (id, tree.full_path(id), size)
+            })
             .collect();
 
         if targets.is_empty() {
@@ -347,87 +587,190 @@ impl DiscowApp {
             return;
         }
 
-        let generation = self.scan_generation;
+        let total_count = targets.len();
+        let first_item = targets
+            .first()
+            .and_then(|(_, p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let generation = self.tree_generation;
         self.is_deleting = true;
+        self.delete_modal = Some(DeleteModalState::Deleting {
+            completed: 0,
+            total_count,
+            reclaimed_bytes: 0,
+            total_bytes,
+            current_item: first_item,
+        });
         self.status_message = Some("Moving items to Recycle Bin...".to_string());
         cx.notify();
 
-        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-            let (succeeded, rejections, refreshed_volumes) = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut succeeded = Vec::new();
-                    let mut rejections = Vec::new();
-                    for (id, path) in targets {
-                        match trash_path(&path) {
-                            Ok(()) => succeeded.push(id),
-                            Err(reason) => rejections.push((path, reason)),
-                        }
-                    }
-                    let volumes = list_volumes();
-                    (succeeded, rejections, volumes)
-                })
-                .await;
+        let (tx, rx) = std::sync::mpsc::channel::<DeleteWorkerEvent>();
+        std::thread::spawn(move || {
+            let mut succeeded = Vec::new();
+            let mut rejections = Vec::new();
+            let mut completed = 0usize;
+            let mut reclaimed = 0u64;
 
-            let _ = this.update(cx, |app, cx| {
-                if app.scan_generation != generation {
-                    return;
+            for (id, path, size) in targets {
+                let item_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let _ = tx.send(DeleteWorkerEvent::Progress {
+                    completed,
+                    reclaimed_bytes: reclaimed,
+                    current_item: item_name,
+                });
+
+                match trash_path(&path) {
+                    Ok(()) => {
+                        succeeded.push(id);
+                        reclaimed = reclaimed.saturating_add(size);
+                    }
+                    Err(reason) => rejections.push((path, reason)),
                 }
-                app.is_deleting = false;
-                app.refresh_volumes_preserving_selection(refreshed_volumes);
+                completed += 1;
+            }
 
-                let mut total_reclaimed = 0u64;
-                let mut deleted_count = 0usize;
+            let refreshed_volumes = list_volumes();
+            let _ = tx.send(DeleteWorkerEvent::Finished {
+                succeeded,
+                rejections,
+                refreshed_volumes,
+            });
+        });
 
-                if let Some(tree) = &mut app.tree {
-                    for id in succeeded {
-                        if let Ok(reclaimed_bytes) = tree.mark_deleted(id) {
-                            total_reclaimed = total_reclaimed.saturating_add(reclaimed_bytes);
-                            deleted_count += 1;
-                            app.selected_cleanup_targets.remove(&id);
-                            app.explorer_expanded.remove(&id);
-                        }
+        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+
+                let mut should_stop = false;
+                let update_res = this.update(cx, |app, cx| {
+                    if app.tree_generation != generation {
+                        should_stop = true;
+                        return;
                     }
 
-                    if deleted_count > 0 {
-                        app.cleanup_targets = collect_cleanup_targets(tree);
-                        let active_target_ids: HashSet<NodeId> =
-                            app.cleanup_targets.iter().map(|t| t.node_id).collect();
-                        app.selected_cleanup_targets
-                            .retain(|id| active_target_ids.contains(id));
+                    let mut latest_progress: Option<(usize, u64, String)> = None;
+                    let mut finished: Option<(Vec<NodeId>, Vec<(PathBuf, String)>, Vec<VolumeInfo>)> =
+                        None;
+                    let mut disconnected = false;
 
-                        while tree.node(app.current_node).deleted {
-                            if let Some(parent) = tree.node(app.current_node).parent {
-                                app.current_node = parent;
-                            } else {
-                                app.current_node = tree.root();
+                    loop {
+                        match rx.try_recv() {
+                            Ok(DeleteWorkerEvent::Progress {
+                                completed,
+                                reclaimed_bytes,
+                                current_item,
+                            }) => {
+                                latest_progress = Some((completed, reclaimed_bytes, current_item));
+                            }
+                            Ok(DeleteWorkerEvent::Finished {
+                                succeeded,
+                                rejections,
+                                refreshed_volumes,
+                            }) => {
+                                finished = Some((succeeded, rejections, refreshed_volumes));
+                                break;
+                            }
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                disconnected = true;
                                 break;
                             }
                         }
-
-                        app.hovered_donut_slice = None;
-                        app.hovered_donut_subslice = None;
                     }
-                }
 
-                app.delete_warning = if rejections.is_empty() {
-                    None
-                } else {
-                    Some(DeleteWarning { rejections })
-                };
+                    if let Some((completed, reclaimed_bytes, current_item)) = latest_progress {
+                        app.delete_modal = Some(DeleteModalState::Deleting {
+                            completed,
+                            total_count,
+                            reclaimed_bytes,
+                            total_bytes,
+                            current_item,
+                        });
+                        cx.notify();
+                    }
 
-                if deleted_count > 0 {
-                    app.status_message = Some(format!(
-                        "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
-                        format_bytes(total_reclaimed)
-                    ));
-                } else if app.delete_warning.is_some() {
-                    app.status_message = Some("Recycle Bin rejected deletion".to_string());
-                } else {
-                    app.status_message = None;
+                    if let Some((succeeded, rejections, refreshed_volumes)) = finished {
+                        app.is_deleting = false;
+                        app.refresh_volumes_preserving_selection(refreshed_volumes);
+                        app.recycle_bin = query_recycle_bin();
+
+                        let mut total_reclaimed = 0u64;
+                        let mut deleted_count = 0usize;
+
+                        if let Some(tree) = &mut app.tree {
+                            for id in succeeded {
+                                if let Ok(reclaimed_bytes) = tree.mark_deleted(id) {
+                                    total_reclaimed =
+                                        total_reclaimed.saturating_add(reclaimed_bytes);
+                                    deleted_count += 1;
+                                    app.selected_cleanup_targets.remove(&id);
+                                    app.explorer_expanded.remove(&id);
+                                }
+                            }
+
+                            if deleted_count > 0 {
+                                app.cleanup_targets = collect_cleanup_targets(tree);
+                                let active_target_ids: HashSet<NodeId> =
+                                    app.cleanup_targets.iter().map(|t| t.node_id).collect();
+                                app.selected_cleanup_targets
+                                    .retain(|id| active_target_ids.contains(id));
+
+                                if let Some(active_cat) = app.cleanup_category_filter
+                                    && !app.cleanup_targets.iter().any(|t| t.category == active_cat)
+                                {
+                                    app.cleanup_category_filter = None;
+                                }
+
+                                while tree.node(app.current_node).deleted {
+                                    if let Some(parent) = tree.node(app.current_node).parent {
+                                        app.current_node = parent;
+                                    } else {
+                                        app.current_node = tree.root();
+                                        break;
+                                    }
+                                }
+
+                                app.hovered_donut_slice = None;
+                                app.hovered_donut_subslice = None;
+                            }
+                        }
+
+                        let has_rejections = !rejections.is_empty();
+                        app.delete_modal = Some(DeleteModalState::Completed {
+                            deleted_count,
+                            reclaimed_bytes: total_reclaimed,
+                            rejections,
+                        });
+
+                        if deleted_count > 0 {
+                            app.status_message = Some(format!(
+                                "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
+                                format_bytes(total_reclaimed)
+                            ));
+                        } else if has_rejections {
+                            app.status_message = Some("Recycle Bin rejected deletion".to_string());
+                        } else {
+                            app.status_message = None;
+                        }
+                        cx.notify();
+                        should_stop = true;
+                    } else if disconnected {
+                        app.is_deleting = false;
+                        app.delete_modal = None;
+                        cx.notify();
+                        should_stop = true;
+                    }
+                });
+
+                if update_res.is_err() || should_stop {
+                    break;
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
     }
@@ -439,8 +782,28 @@ impl DiscowApp {
         cx.notify();
     }
 
+    pub fn toggle_cleanup_filter(&mut self, category: CleanableCategory, cx: &mut Context<Self>) {
+        if self.cleanup_category_filter == Some(category) {
+            self.cleanup_category_filter = None;
+        } else {
+            self.cleanup_category_filter = Some(category);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_cleanup_filter(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup_category_filter.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn select_all_cleanup_targets(&mut self, cx: &mut Context<Self>) {
-        self.selected_cleanup_targets = self.cleanup_targets.iter().map(|t| t.node_id).collect();
+        let filter = self.cleanup_category_filter;
+        for target in &self.cleanup_targets {
+            if filter.is_none() || filter == Some(target.category) {
+                self.selected_cleanup_targets.insert(target.node_id);
+            }
+        }
         cx.notify();
     }
 
@@ -522,13 +885,20 @@ impl DiscowApp {
                 .await;
 
             if let Some(path) = picked {
-                let is_system_drive = volumes
-                    .iter()
-                    .find(|v| path.starts_with(&v.root))
+                let target_vol_idx = volumes.iter().position(|v| path.starts_with(&v.root));
+                let is_system_drive = target_vol_idx
+                    .and_then(|idx| volumes.get(idx))
                     .map(|v| v.is_system_drive)
                     .unwrap_or(false);
 
                 let _ = this.update(cx, |app, cx| {
+                    if let Some(idx) = target_vol_idx
+                        && idx != app.selected_volume
+                        && idx < app.volumes.len()
+                    {
+                        app.save_active_scan_to_cache();
+                        app.selected_volume = idx;
+                    }
                     app.start_scan(path, is_system_drive, false, cx);
                 });
             }
@@ -543,31 +913,47 @@ impl DiscowApp {
         is_full_drive: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(prev_flag) = self.cancel_flag.take() {
-            prev_flag.store(true, Ordering::Relaxed);
+        let vol_key = self
+            .selected_volume_key()
+            .unwrap_or_else(|| "__custom__".to_string());
+
+        if let Some(prev_scan) = self.active_scans.remove(&vol_key) {
+            prev_scan.cancel_flag.store(true, Ordering::Relaxed);
         }
 
-        self.scan_generation = self.scan_generation.wrapping_add(1);
-        let generation = self.scan_generation;
+        self.scan_cache.remove(&vol_key);
+        self.scan_errors.remove(&vol_key);
+
+        self.next_scan_generation = self.next_scan_generation.wrapping_add(1);
+        let generation = self.next_scan_generation;
+        self.tree_generation = self.tree_generation.wrapping_add(1);
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flag = Some(cancel.clone());
-        self.scan_state = ScanState::Scanning(ScanProgress {
+        let initial_progress = ScanProgress {
             current_path: root.clone(),
             ..ScanProgress::default()
-        });
+        };
+        self.active_scans.insert(
+            vol_key.clone(),
+            ActiveScan {
+                generation,
+                cancel_flag: cancel.clone(),
+                progress: initial_progress,
+                is_full_drive,
+            },
+        );
         self.scan_is_full_drive = is_full_drive;
         self.is_deleting = false;
         self.tree = None;
         self.cleanup_targets.clear();
         self.selected_cleanup_targets.clear();
+        self.cleanup_category_filter = None;
         self.explorer_expanded.clear();
         self.current_node = NodeId(0);
         self.last_progress = None;
         self.hovered_donut_slice = None;
         self.hovered_donut_subslice = None;
-        self.pending_delete = None;
-        self.delete_warning = None;
+        self.delete_modal = None;
         self.status_message = Some(format!("Scanning {}...", root.display()));
         cx.notify();
 
@@ -591,7 +977,11 @@ impl DiscowApp {
 
                 let mut should_stop = false;
                 let update_res = this.update(cx, |app, cx| {
-                    if app.scan_generation != generation {
+                    let is_current_generation = app
+                        .active_scans
+                        .get(&vol_key)
+                        .is_some_and(|scan| scan.generation == generation);
+                    if !is_current_generation {
                         should_stop = true;
                         return;
                     }
@@ -617,40 +1007,88 @@ impl DiscowApp {
                         }
                     }
 
+                    let is_selected =
+                        app.selected_volume_key().as_deref() == Some(vol_key.as_str());
+
                     if let Some(progress) = latest_progress {
-                        app.last_progress = Some(progress.clone());
-                        app.scan_state = ScanState::Scanning(progress);
-                        cx.notify();
+                        if let Some(scan) = app.active_scans.get_mut(&vol_key) {
+                            scan.progress = progress.clone();
+                        }
+                        if is_selected {
+                            app.last_progress = Some(progress);
+                            cx.notify();
+                        }
                     }
 
                     if let Some(event) = terminal_event {
+                        let finished_scan = app.active_scans.remove(&vol_key);
+                        let last_progress = finished_scan.as_ref().map(|s| s.progress.clone());
+                        let finished_is_full_drive =
+                            finished_scan.as_ref().is_some_and(|s| s.is_full_drive);
+
                         match event {
                             ScanEvent::Finished(tree) => {
-                                app.cleanup_targets = collect_cleanup_targets(&tree);
-                                app.tree = Some(tree);
-                                app.current_node = NodeId(0);
-                                app.scan_state = ScanState::Idle;
-                                app.cancel_flag = None;
-                                app.status_message = None;
+                                let cleanup_targets = collect_cleanup_targets(&tree);
+                                let selected_cleanup_targets: HashSet<NodeId> = cleanup_targets
+                                    .iter()
+                                    .filter(|t| {
+                                        matches!(
+                                            t.category,
+                                            CleanableCategory::WindowsTemp
+                                                | CleanableCategory::PackageCaches
+                                                | CleanableCategory::AppCaches
+                                        )
+                                    })
+                                    .map(|t| t.node_id)
+                                    .collect();
+
                                 app.refresh_volumes_preserving_selection(list_volumes());
+                                app.recycle_bin = query_recycle_bin();
+
+                                if app.selected_volume_key().as_deref() == Some(vol_key.as_str()) {
+                                    app.cleanup_targets = cleanup_targets;
+                                    app.selected_cleanup_targets = selected_cleanup_targets;
+                                    app.cleanup_category_filter = None;
+                                    app.explorer_expanded.clear();
+                                    app.tree = Some(tree);
+                                    app.scan_is_full_drive = finished_is_full_drive;
+                                    app.current_node = NodeId(0);
+                                    app.last_progress = last_progress;
+                                    app.results_anim_id = app.results_anim_id.wrapping_add(1);
+                                    app.status_message = None;
+                                } else {
+                                    app.scan_cache.insert(
+                                        vol_key.clone(),
+                                        CachedVolumeScan {
+                                            tree,
+                                            scan_is_full_drive: finished_is_full_drive,
+                                            current_node: NodeId(0),
+                                            cleanup_targets,
+                                            selected_cleanup_targets,
+                                            cleanup_category_filter: None,
+                                            explorer_expanded: HashSet::new(),
+                                            last_progress,
+                                        },
+                                    );
+                                }
                             }
                             ScanEvent::Cancelled => {
-                                app.scan_state = ScanState::Idle;
-                                app.cancel_flag = None;
-                                app.status_message = Some("Scan cancelled".to_string());
+                                if is_selected {
+                                    app.status_message = Some("Scan cancelled".to_string());
+                                }
                             }
                             ScanEvent::Error(err) => {
-                                app.scan_state = ScanState::Error(err);
-                                app.cancel_flag = None;
-                                app.status_message = None;
+                                app.scan_errors.insert(vol_key.clone(), err);
+                                if is_selected {
+                                    app.status_message = None;
+                                }
                             }
                             ScanEvent::Progress(_) => {}
                         }
                         cx.notify();
                         should_stop = true;
                     } else if disconnected {
-                        app.scan_state = ScanState::Idle;
-                        app.cancel_flag = None;
+                        app.active_scans.remove(&vol_key);
                         cx.notify();
                         should_stop = true;
                     }
@@ -665,8 +1103,10 @@ impl DiscowApp {
     }
 
     pub fn cancel_scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(flag) = &self.cancel_flag {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(key) = self.selected_volume_key()
+            && let Some(scan) = self.active_scans.get(&key)
+        {
+            scan.cancel_flag.store(true, Ordering::Relaxed);
             self.status_message = Some("Cancelling scan...".to_string());
             cx.notify();
         }
