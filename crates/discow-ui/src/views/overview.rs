@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 use discow_core::{NodeId, NodeKind, SafetyClass, SizeTree};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, relative,
+    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, ease_out_quint, px, relative,
 };
 use gpui_component::StyledExt;
 
@@ -9,7 +11,8 @@ use crate::charts::donut::{
     DonutChartProps, compute_donut_slices, render_donut_chart, visible_scope_bytes,
 };
 use crate::charts::stacked_bar::render_stacked_bar_chart;
-use crate::state::{ChartMode, DiscowApp, ScanState};
+use crate::icons::{PhosphorIcon, icon};
+use crate::state::{ChartMode, DiscowApp};
 use crate::theme::{DiscowTheme, format_bytes};
 
 const MAX_RANKING_ROWS: usize = 8;
@@ -38,7 +41,7 @@ impl DiscowApp {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .text_sm()
+                .text_size(DiscowTheme::text_md())
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                 .child("No visible items in this folder")
                 .into_any_element()
@@ -58,12 +61,62 @@ impl DiscowApp {
                     cx,
                 )
                 .into_any_element(),
-                ChartMode::StackedBar => {
-                    render_stacked_bar_chart(&slices, &scope_name, scope_bytes, cx)
-                        .into_any_element()
-                }
+                ChartMode::StackedBar => render_stacked_bar_chart(
+                    &slices,
+                    &scope_name,
+                    scope_bytes,
+                    self.results_anim_id,
+                    cx,
+                )
+                .into_any_element(),
             }
         };
+
+        let mut left_header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2();
+
+        if can_navigate_up {
+            left_header = left_header.child(
+                div()
+                    .id("overview-back-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .py(px(4.0))
+                    .rounded(px(999.0))
+                    .border_1()
+                    .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+                    .bg(DiscowTheme::color(DiscowTheme::BG_HOVER))
+                    .text_size(DiscowTheme::text_xs())
+                    .font_semibold()
+                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW)))
+                    .active(|s| s.opacity(0.76))
+                    .on_click(cx.listener(|app, _ev, _win, cx| {
+                        app.navigate_up(cx);
+                    }))
+                    .child(icon(
+                        PhosphorIcon::ArrowLeft,
+                        13.0,
+                        DiscowTheme::color(DiscowTheme::TEXT_PRIMARY),
+                    ))
+                    .child("Back"),
+            );
+        }
+
+        left_header = left_header.child(
+            div()
+                .text_size(DiscowTheme::text_xs())
+                .font_semibold()
+                .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
+                .child("STORAGE BREAKDOWN"),
+        );
 
         let left_pane = div()
             .flex()
@@ -72,21 +125,19 @@ impl DiscowApp {
             .h_full()
             .p_4()
             .gap_3()
-            .border_r_1()
+            .rounded(px(DiscowTheme::SECTION_RADIUS))
+            .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
+            .border_1()
             .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                            .child("STORAGE BREAKDOWN"),
-                    )
+                    .gap_2()
+                    .child(left_header)
                     .child(self.render_chart_toggle(cx)),
             )
             .child(chart_body);
@@ -100,6 +151,11 @@ impl DiscowApp {
             .flex_1()
             .min_w_0()
             .h_full()
+            .rounded(px(DiscowTheme::SECTION_RADIUS))
+            .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
+            .border_1()
+            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+            .overflow_hidden()
             .child(self.render_ranking_section(
                 "HEAVIEST FOLDERS",
                 "folder",
@@ -131,50 +187,24 @@ impl DiscowApp {
             .flex_1()
             .min_h_0()
             .w_full()
+            .gap(px(DiscowTheme::SECTION_GAP))
             .child(left_pane)
             .child(right_pane)
+            .with_animation(
+                ("overview-results-enter", self.results_anim_id as usize),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.25 + 0.75 * delta),
+            )
             .into_any_element()
     }
 
-    fn render_overview_empty(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, detail) = match &self.scan_state {
-            ScanState::Scanning(progress) => (
-                "Scanning...",
-                format!(
-                    "{} files ({}) — {}",
-                    progress.files_scanned,
-                    format_bytes(progress.bytes_scanned),
-                    progress.current_path.display()
-                ),
-            ),
-            ScanState::Error(err) => ("Scan failed", err.clone()),
-            ScanState::Idle => (
-                "Overview",
-                "Click Scan Drive or Scan Folder... to analyze disk usage.".to_string(),
-            ),
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .p_6()
-            .child(
-                div()
-                    .text_base()
-                    .font_semibold()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                    .child(detail),
-            )
+    fn render_overview_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_empty_scan_state(
+            PhosphorIcon::ChartPieSlice,
+            "Overview",
+            "Analyze disk usage for this drive.",
+            cx,
+        )
     }
 
     fn render_chart_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -182,22 +212,29 @@ impl DiscowApp {
             .flex()
             .flex_row()
             .items_center()
-            .rounded(px(4.0))
+            .p(px(3.0))
+            .gap(px(2.0))
+            .rounded(px(999.0))
+            .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
             .border_1()
             .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
-            .overflow_hidden()
-            .child(self.render_toggle_option("Donut", ChartMode::Donut, cx))
-            .child(
-                div()
-                    .h(px(18.0))
-                    .border_l_1()
-                    .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE)),
-            )
-            .child(self.render_toggle_option("Stacked Bar", ChartMode::StackedBar, cx))
+            .child(self.render_toggle_option(
+                PhosphorIcon::ChartPieSlice,
+                "Donut",
+                ChartMode::Donut,
+                cx,
+            ))
+            .child(self.render_toggle_option(
+                PhosphorIcon::ChartBarHorizontal,
+                "Stacked Bar",
+                ChartMode::StackedBar,
+                cx,
+            ))
     }
 
     fn render_toggle_option(
         &self,
+        opt_icon: PhosphorIcon,
         label: &'static str,
         mode: ChartMode,
         cx: &mut Context<Self>,
@@ -206,7 +243,7 @@ impl DiscowApp {
         let bg = if active {
             DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW)
         } else {
-            DiscowTheme::color(DiscowTheme::BG_CANVAS)
+            gpui::transparent_black()
         };
         let text_color = if active {
             DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
@@ -216,17 +253,30 @@ impl DiscowApp {
 
         div()
             .id(SharedString::from(format!("chart-toggle-{label}")))
-            .px_2()
-            .py(px(3.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py(px(4.0))
+            .rounded(px(999.0))
             .bg(bg)
-            .text_xs()
+            .text_size(DiscowTheme::text_xs())
             .font_semibold()
             .text_color(text_color)
             .cursor_pointer()
-            .hover(|s| s.bg(DiscowTheme::color(DiscowTheme::BG_HOVER)))
+            .hover(|s| {
+                if active {
+                    s
+                } else {
+                    s.bg(DiscowTheme::color(DiscowTheme::BG_HOVER))
+                }
+            })
+            .active(|s| s.opacity(0.8))
             .on_click(cx.listener(move |app, _ev, _win, cx| {
                 app.set_chart_mode(mode, cx);
             }))
+            .child(icon(opt_icon, 13.0, text_color))
             .child(label)
     }
 
@@ -259,7 +309,7 @@ impl DiscowApp {
                 div()
                     .px_4()
                     .py_3()
-                    .text_xs()
+                    .text_size(DiscowTheme::text_sm())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                     .child("No items in this scope"),
             );
@@ -273,6 +323,7 @@ impl DiscowApp {
                     max_size,
                     scope_bytes,
                     allow_drill_down,
+                    self.results_anim_id,
                     cx,
                 ));
             }
@@ -288,7 +339,7 @@ impl DiscowApp {
                 div()
                     .px_4()
                     .pb_2()
-                    .text_xs()
+                    .text_size(DiscowTheme::text_xs())
                     .font_semibold()
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                     .child(title),
@@ -330,6 +381,7 @@ fn render_ranking_row(
     max_size: u64,
     scope_bytes: u64,
     allow_drill_down: bool,
+    results_anim_id: u64,
     cx: &mut Context<DiscowApp>,
 ) -> impl IntoElement {
     let node = tree.node(node_id);
@@ -349,6 +401,12 @@ fn render_ranking_row(
 
     let group_name = SharedString::from(format!("rank-row-{prefix}-{idx}"));
 
+    let kind_icon = match node.kind {
+        NodeKind::Directory => PhosphorIcon::Folder,
+        NodeKind::File => PhosphorIcon::File,
+        NodeKind::ReparsePoint => PhosphorIcon::Link,
+    };
+
     let mut name_row = div()
         .flex()
         .flex_row()
@@ -356,26 +414,26 @@ fn render_ranking_row(
         .gap_2()
         .min_w_0()
         .flex_1()
+        .child(icon(kind_icon, 15.0, DiscowTheme::color(bar_color)))
         .child(
             div()
-                .text_xs()
+                .min_w_0()
+                .truncate()
+                .text_size(DiscowTheme::text_sm())
                 .font_medium()
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                .whitespace_nowrap()
-                .overflow_x_hidden()
                 .child(node.name.clone()),
         );
 
     if is_readonly {
-        name_row = name_row.child(
-            div()
-                .text_xs()
-                .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                .child("🔒"),
-        );
+        name_row = name_row.child(icon(
+            PhosphorIcon::LockSimple,
+            13.0,
+            DiscowTheme::color(DiscowTheme::TEXT_DIM),
+        ));
     }
 
-    let mut actions = div()
+    let actions = div()
         .flex()
         .flex_row()
         .items_center()
@@ -385,40 +443,30 @@ fn render_ranking_row(
         .child(
             div()
                 .id(SharedString::from(format!("open-{prefix}-{idx}")))
-                .px_2()
-                .py(px(2.0))
-                .rounded(px(3.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py(px(3.0))
+                .rounded(px(999.0))
                 .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
-                .text_xs()
+                .text_size(DiscowTheme::text_xs())
                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                 .cursor_pointer()
                 .hover(|s| s.text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)))
+                .active(|s| s.opacity(0.75))
                 .on_click(cx.listener(move |app, _ev, _win, cx| {
                     cx.stop_propagation();
                     app.open_node_in_explorer(node_id, cx);
                 }))
+                .child(icon(
+                    PhosphorIcon::ArrowSquareOut,
+                    12.0,
+                    DiscowTheme::color(DiscowTheme::TEXT_MUTED),
+                ))
                 .child("Open in Explorer"),
         );
-
-    if !is_readonly {
-        actions = actions.child(
-            div()
-                .id(SharedString::from(format!("del-{prefix}-{idx}")))
-                .px_2()
-                .py(px(2.0))
-                .rounded(px(3.0))
-                .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
-                .text_xs()
-                .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                .cursor_pointer()
-                .hover(|s| s.text_color(DiscowTheme::color(DiscowTheme::COLOR_DANGER)))
-                .on_click(cx.listener(move |app, _ev, _win, cx| {
-                    cx.stop_propagation();
-                    app.request_delete(node_id, cx);
-                }))
-                .child("Move to Recycle Bin"),
-        );
-    }
 
     let mut row = div()
         .id(SharedString::from(format!("row-{prefix}-{idx}")))
@@ -456,16 +504,18 @@ fn render_ranking_row(
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_xs()
+                            .font_family(DiscowTheme::FONT_MONO)
+                            .text_size(DiscowTheme::text_sm())
                             .font_semibold()
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                             .child(format_bytes(node.size)),
                     )
                     .child(
                         div()
-                            .w(px(40.0))
+                            .w(px(50.0))
                             .text_right()
-                            .text_xs()
+                            .font_family(DiscowTheme::FONT_MONO)
+                            .text_size(DiscowTheme::text_xs())
                             .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
                             .child(pct),
                     ),
@@ -481,8 +531,12 @@ fn render_ranking_row(
             .child(
                 div()
                     .h_full()
-                    .w(relative(ratio))
-                    .bg(DiscowTheme::color(bar_color)),
+                    .bg(DiscowTheme::color(bar_color))
+                    .with_animation(
+                        SharedString::from(format!("rank-bar-{prefix}-{idx}-{results_anim_id}")),
+                        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                        move |bar, delta| bar.w(relative((ratio * delta).clamp(0.0, 1.0))),
+                    ),
             ),
     )
 }
