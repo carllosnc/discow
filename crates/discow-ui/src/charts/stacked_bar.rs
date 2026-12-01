@@ -1,10 +1,13 @@
+use std::time::Duration;
+
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px, relative,
+    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, ease_out_quint, px, relative,
 };
 use gpui_component::StyledExt;
 
 use crate::charts::donut::DonutSlice;
+use crate::icons::{PhosphorIcon, icon};
 use crate::state::DiscowApp;
 use crate::theme::{DiscowTheme, format_bytes};
 
@@ -12,6 +15,7 @@ pub fn render_stacked_bar_chart(
     slices: &[DonutSlice],
     scope_name: &str,
     scope_bytes: u64,
+    results_anim_id: u64,
     cx: &mut Context<DiscowApp>,
 ) -> impl IntoElement {
     let mut bar = div()
@@ -24,10 +28,10 @@ pub fn render_stacked_bar_chart(
         .bg(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE));
 
     for (idx, slice) in slices.iter().enumerate() {
+        let fraction = slice.fraction;
         let mut seg = div()
             .id(("stacked-seg", idx))
             .h_full()
-            .w(relative(slice.fraction))
             .bg(DiscowTheme::color(slice.color));
 
         if slice.is_dir
@@ -36,12 +40,19 @@ pub fn render_stacked_bar_chart(
             seg = seg
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.85))
+                .active(|s| s.opacity(0.7))
                 .on_click(cx.listener(move |app, _ev, _win, cx| {
                     app.navigate_to(node_id, cx);
                 }));
         }
 
-        bar = bar.child(seg);
+        let animated_seg = seg.with_animation(
+            SharedString::from(format!("stacked-seg-fill-{idx}-{results_anim_id}")),
+            Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+            move |el, delta| el.w(relative((fraction * delta).clamp(0.0, 1.0))),
+        );
+
+        bar = bar.child(animated_seg);
     }
 
     let mut legend = div().flex().flex_col().w_full().gap_1();
@@ -87,19 +98,18 @@ pub fn render_stacked_bar_chart(
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(DiscowTheme::text_sm())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                     .overflow_x_hidden()
                     .child(slice.label.clone()),
             );
 
         if slice.is_readonly {
-            left = left.child(
-                div()
-                    .text_xs()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                    .child("🔒"),
-            );
+            left = left.child(icon(
+                PhosphorIcon::LockSimple,
+                13.0,
+                DiscowTheme::color(DiscowTheme::TEXT_DIM),
+            ));
         }
 
         let right = div()
@@ -110,16 +120,18 @@ pub fn render_stacked_bar_chart(
             .flex_shrink_0()
             .child(
                 div()
-                    .text_xs()
+                    .font_family(DiscowTheme::FONT_MONO)
+                    .text_size(DiscowTheme::text_sm())
                     .font_semibold()
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                     .child(format_bytes(slice.bytes)),
             )
             .child(
                 div()
-                    .w(px(44.0))
+                    .w(px(52.0))
                     .text_right()
-                    .text_xs()
+                    .font_family(DiscowTheme::FONT_MONO)
+                    .text_size(DiscowTheme::text_xs())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                     .child(pct),
             );
@@ -142,14 +154,15 @@ pub fn render_stacked_bar_chart(
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(DiscowTheme::text_md())
                         .font_semibold()
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
                         .child(scope_name.to_string()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .font_family(DiscowTheme::FONT_MONO)
+                        .text_size(DiscowTheme::text_sm())
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                         .child(format_bytes(scope_bytes)),
                 ),
