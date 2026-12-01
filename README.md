@@ -1,6 +1,10 @@
-# discow
+<p align="center">
+  <img src="assets/logo/discow-icon.svg" alt="discow logo" width="128" height="128">
+</p>
 
-A fast, safe Windows disk usage analyzer and cleaner built with **Rust** and **GPUI**.
+<h1 align="center">discow</h1>
+
+<p align="center">A fast, safe Windows disk usage analyzer and cleaner built with <strong>Rust</strong> and <strong>GPUI</strong>.</p>
 
 ---
 
@@ -41,6 +45,17 @@ The workspace is split into three crates:
 
 ---
 
+## Download
+
+Grab the latest build from [GitHub Releases](https://github.com/carllosnc/discow/releases/latest):
+
+- **Installer**: `discow-vX.Y.Z-windows-x86_64-setup.exe` (per-user install, no admin required)
+- **Portable**: `discow-vX.Y.Z-windows-x86_64.zip` (extract and run `discow.exe`)
+
+Each asset ships with a `.sha256` checksum.
+
+---
+
 ## Getting Started
 
 ### Prerequisites
@@ -65,8 +80,17 @@ cargo run --release -p discow-ui
 cargo test --workspace
 ```
 
+### Package
+
+```powershell
+./scripts/package.ps1          # portable ZIP -> dist/
+./scripts/build-installer.ps1  # Inno Setup installer -> dist/ (requires Inno Setup 6)
+```
+
+See [RELEASING.md](RELEASING.md) for the full release procedure and [CHANGELOG.md](CHANGELOG.md) for version history.
+
 ---
 
-## Status
+## License
 
-`discow` is currently being prepared for its **v1.0.0** release (binary packaging, Windows `.ico`/metadata, keyboard shortcuts, and automated GitHub Releases).
+[MIT](LICENSE)
