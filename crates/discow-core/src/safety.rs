@@ -23,6 +23,23 @@ const PROTECTED_SYSTEM_DRIVE_ROOT_FILES: &[&str] = &[
     "dumpstack.log.tmp",
 ];
 const READ_ONLY_APP_ROOT_DIRS: &[&str] = &["program files", "program files (x86)"];
+const READ_ONLY_SYSTEM_DRIVE_ROOT_DIRS: &[&str] = &["programdata"];
+const READ_ONLY_APPDATA_SUBTREES: &[&[&str]] = &[
+    &["appdata", "local", "packages"],
+    &["appdata", "local", "microsoft"],
+    &["appdata", "local", "programs"],
+    &["appdata", "roaming", "microsoft"],
+];
+
+fn matches_subsequence(segments: &[String], pattern: &[&str]) -> bool {
+    segments.len() >= pattern.len()
+        && segments.windows(pattern.len()).any(|window| {
+            window
+                .iter()
+                .map(String::as_str)
+                .eq(pattern.iter().copied())
+        })
+}
 
 impl SafetyClassifier {
     /// Classifies `path` given whether it resides on the Windows system drive.
@@ -43,7 +60,12 @@ impl SafetyClassifier {
             return SafetyClass::ProtectedSystem;
         }
 
-        if READ_ONLY_APP_ROOT_DIRS.contains(&first) {
+        if READ_ONLY_APP_ROOT_DIRS.contains(&first)
+            || (is_system_drive && READ_ONLY_SYSTEM_DRIVE_ROOT_DIRS.contains(&first))
+            || READ_ONLY_APPDATA_SUBTREES
+                .iter()
+                .any(|pattern| matches_subsequence(&segments, pattern))
+        {
             return SafetyClass::ReadOnlyApp;
         }
 
@@ -162,6 +184,29 @@ mod tests {
         assert_eq!(
             classifier.classify_path(Path::new(r"D:\Backups\Program Files\OldApp"), false),
             SafetyClass::UserManageable
+        );
+        assert_eq!(
+            classifier.classify_path(Path::new(r"C:\ProgramData\Microsoft"), true),
+            SafetyClass::ReadOnlyApp
+        );
+        assert_eq!(
+            classifier.classify_path(
+                Path::new(r"C:\Users\carll\AppData\Local\Packages\CanonicalGroupLimited"),
+                true
+            ),
+            SafetyClass::ReadOnlyApp
+        );
+        assert_eq!(
+            classifier.classify_path(Path::new(r"C:\Users\carll\AppData\Local\Microsoft"), true),
+            SafetyClass::ReadOnlyApp
+        );
+        assert_eq!(
+            classifier.classify_path(Path::new(r"C:\Users\carll\AppData\Local\Programs\VSCode"), true),
+            SafetyClass::ReadOnlyApp
+        );
+        assert_eq!(
+            classifier.classify_path(Path::new(r"C:\Users\carll\AppData\Roaming\Microsoft"), true),
+            SafetyClass::ReadOnlyApp
         );
     }
 
