@@ -4,7 +4,7 @@ use std::process::Command;
 use discow_core::{DeleteGuardError, NodeId, SafetyClass, SizeTree};
 use windows_sys::Win32::Foundation::S_OK;
 use windows_sys::Win32::UI::Shell::{
-    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHQUERYRBINFO, SHEmptyRecycleBinW,
+    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
     SHQueryRecycleBinW,
 };
 
@@ -41,7 +41,10 @@ pub fn empty_recycle_bin() -> Result<(), String> {
     if hr == S_OK || hr == -2147418113_i32 {
         Ok(())
     } else {
-        Err(format!("SHEmptyRecycleBinW failed (HRESULT 0x{:08X})", hr as u32))
+        Err(format!(
+            "SHEmptyRecycleBinW failed (HRESULT 0x{:08X})",
+            hr as u32
+        ))
     }
 }
 

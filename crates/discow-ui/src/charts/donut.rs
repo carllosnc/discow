@@ -146,7 +146,10 @@ fn compute_sub_slices(
     }
 
     if children.len() > max_sub_slices {
-        let other_bytes: u64 = children[take_count..].iter().map(|&id| tree.node(id).size).sum();
+        let other_bytes: u64 = children[take_count..]
+            .iter()
+            .map(|&id| tree.node(id).size)
+            .sum();
         if other_bytes > 0 {
             result.push(DonutSubSlice {
                 node_id: None,
@@ -181,7 +184,11 @@ pub fn compute_donut_slices(tree: &SizeTree, scope: NodeId, max_slices: usize) -
     }
 
     let has_other = children.len() > max_slices;
-    let take_count = if has_other { max_slices } else { children.len() };
+    let take_count = if has_other {
+        max_slices
+    } else {
+        children.len()
+    };
     let start_origin = -FRAC_PI_2;
     let end_origin = start_origin + TAU;
 
@@ -219,7 +226,10 @@ pub fn compute_donut_slices(tree: &SizeTree, scope: NodeId, max_slices: usize) -
     }
 
     if has_other {
-        let other_bytes: u64 = children[take_count..].iter().map(|&id| tree.node(id).size).sum();
+        let other_bytes: u64 = children[take_count..]
+            .iter()
+            .map(|&id| tree.node(id).size)
+            .sum();
         slices.push(DonutSlice {
             node_id: None,
             label: "Other".to_string(),
@@ -520,7 +530,8 @@ pub fn render_donut_chart(
                     };
 
                     for (idx, slice) in slices_for_paint.iter().enumerate() {
-                        let is_ring1_hovered = hovered_slice == Some(idx) && hovered_subslice.is_none();
+                        let is_ring1_hovered =
+                            hovered_slice == Some(idx) && hovered_subslice.is_none();
                         let r_outer = if is_ring1_hovered {
                             geom.r1_outer + 3.0
                         } else {
@@ -690,7 +701,10 @@ mod tests {
         assert_eq!(other.bytes, 4000 + 3000 + 2000 + 1000);
 
         let total_angle: f32 = slices.iter().map(|s| s.end_angle - s.start_angle).sum();
-        assert!((total_angle - TAU).abs() < 1e-4, "total_angle={total_angle}");
+        assert!(
+            (total_angle - TAU).abs() < 1e-4,
+            "total_angle={total_angle}"
+        );
     }
 
     #[test]

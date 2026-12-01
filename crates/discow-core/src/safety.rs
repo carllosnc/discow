@@ -201,7 +201,10 @@ mod tests {
             SafetyClass::ReadOnlyApp
         );
         assert_eq!(
-            classifier.classify_path(Path::new(r"C:\Users\carll\AppData\Local\Programs\VSCode"), true),
+            classifier.classify_path(
+                Path::new(r"C:\Users\carll\AppData\Local\Programs\VSCode"),
+                true
+            ),
             SafetyClass::ReadOnlyApp
         );
         assert_eq!(
