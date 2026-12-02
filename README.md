@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo/discow-logo.png" alt="discow logo" width="128" height="128">
+  <img src="assets/logo/discow-logo.png" alt="discow logo" width="80" height="80">
 </p>
 
 <h1 align="center">discow</h1>
