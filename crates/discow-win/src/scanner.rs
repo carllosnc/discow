@@ -8,8 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use discow_core::{
-    DiskScanner, NodeId, NodeKind, SafetyClass, SafetyClassifier, ScanEvent, ScanProgress,
-    SizeTree,
+    DiskScanner, NodeId, NodeKind, SafetyClass, SafetyClassifier, ScanEvent, ScanProgress, SizeTree,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -56,207 +55,207 @@ fn scan_with_classifier<F>(
 ) where
     F: Fn(&std::path::Path, bool) -> SafetyClass + Send + Sync,
 {
-        if cancel.load(Ordering::Relaxed) {
-            on_event(ScanEvent::Cancelled);
-            return;
-        }
+    if cancel.load(Ordering::Relaxed) {
+        on_event(ScanEvent::Cancelled);
+        return;
+    }
 
-        if let Err(err) = fs::symlink_metadata(&root) {
-            on_event(ScanEvent::Error(err.to_string()));
-            return;
-        }
+    if let Err(err) = fs::symlink_metadata(&root) {
+        on_event(ScanEvent::Error(err.to_string()));
+        return;
+    }
 
-        let root_name = root.to_string_lossy().into_owned();
-        let tree = Mutex::new(SizeTree::new(root_name, root.clone()));
+    let root_name = root.to_string_lossy().into_owned();
+    let tree = Mutex::new(SizeTree::new(root_name, root.clone()));
 
-        let mut initial_queue = VecDeque::new();
-        initial_queue.push_back((NodeId(0), root));
-        let work_lock = Mutex::new(WorkState {
-            queue: initial_queue,
-            active_workers: 0,
-        });
-        let work_cv = Condvar::new();
+    let mut initial_queue = VecDeque::new();
+    initial_queue.push_back((NodeId(0), root));
+    let work_lock = Mutex::new(WorkState {
+        queue: initial_queue,
+        active_workers: 0,
+    });
+    let work_cv = Condvar::new();
 
-        let files_scanned = AtomicU64::new(0);
-        let bytes_scanned = AtomicU64::new(0);
-        let skipped_access_denied = AtomicU64::new(0);
+    let files_scanned = AtomicU64::new(0);
+    let bytes_scanned = AtomicU64::new(0);
+    let skipped_access_denied = AtomicU64::new(0);
 
-        let emitter = Mutex::new((on_event, Instant::now() - PROGRESS_INTERVAL));
+    let emitter = Mutex::new((on_event, Instant::now() - PROGRESS_INTERVAL));
 
-        let worker_count = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(2, 8);
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
 
-        std::thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(|| {
-                    loop {
-                        let task = {
-                            let mut state = work_lock.lock().expect("work_lock poisoned");
-                            loop {
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let task = {
+                        let mut state = work_lock.lock().expect("work_lock poisoned");
+                        loop {
+                            if cancel.load(Ordering::Relaxed) {
+                                work_cv.notify_all();
+                                return;
+                            }
+                            if let Some(item) = state.queue.pop_front() {
+                                state.active_workers += 1;
+                                break Some(item);
+                            }
+                            if state.active_workers == 0 {
+                                work_cv.notify_all();
+                                break None;
+                            }
+                            state = work_cv.wait(state).expect("work_lock poisoned");
+                        }
+                    };
+
+                    let Some((parent_id, dir_path)) = task else {
+                        return;
+                    };
+
+                    let mut discovered = Vec::new();
+                    let mut local_files = 0u64;
+                    let mut local_bytes = 0u64;
+                    let mut local_denied = 0u64;
+
+                    match fs::read_dir(&dir_path) {
+                        Ok(entries) => {
+                            for entry_res in entries {
                                 if cancel.load(Ordering::Relaxed) {
-                                    work_cv.notify_all();
-                                    return;
+                                    break;
                                 }
-                                if let Some(item) = state.queue.pop_front() {
-                                    state.active_workers += 1;
-                                    break Some(item);
-                                }
-                                if state.active_workers == 0 {
-                                    work_cv.notify_all();
-                                    break None;
-                                }
-                                state = work_cv.wait(state).expect("work_lock poisoned");
-                            }
-                        };
-
-                        let Some((parent_id, dir_path)) = task else {
-                            return;
-                        };
-
-                        let mut discovered = Vec::new();
-                        let mut local_files = 0u64;
-                        let mut local_bytes = 0u64;
-                        let mut local_denied = 0u64;
-
-                        match fs::read_dir(&dir_path) {
-                            Ok(entries) => {
-                                for entry_res in entries {
-                                    if cancel.load(Ordering::Relaxed) {
-                                        break;
-                                    }
-                                    let entry = match entry_res {
-                                        Ok(e) => e,
-                                        Err(e) => {
-                                            if e.kind() == ErrorKind::PermissionDenied {
-                                                local_denied += 1;
-                                            }
-                                            continue;
+                                let entry = match entry_res {
+                                    Ok(e) => e,
+                                    Err(e) => {
+                                        if e.kind() == ErrorKind::PermissionDenied {
+                                            local_denied += 1;
                                         }
-                                    };
-
-                                    let metadata = match entry.metadata() {
-                                        Ok(m) => m,
-                                        Err(e) => {
-                                            if e.kind() == ErrorKind::PermissionDenied {
-                                                local_denied += 1;
-                                            }
-                                            continue;
-                                        }
-                                    };
-
-                                    let child_path = entry.path();
-                                    let name = entry.file_name().to_string_lossy().into_owned();
-                                    let safety = classify(&child_path, is_system_drive);
-                                    let attrs = metadata.file_attributes();
-
-                                    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                                        discovered.push(DiscoveredChild {
-                                            name,
-                                            kind: NodeKind::ReparsePoint,
-                                            safety,
-                                            size: 0,
-                                            dir_path: None,
-                                        });
-                                    } else if metadata.is_dir() {
-                                        let dir_path = if safety == SafetyClass::ProtectedSystem {
-                                            None
-                                        } else {
-                                            Some(child_path)
-                                        };
-                                        discovered.push(DiscoveredChild {
-                                            name,
-                                            kind: NodeKind::Directory,
-                                            safety,
-                                            size: 0,
-                                            dir_path,
-                                        });
-                                    } else {
-                                        let size = metadata.len();
-                                        local_files += 1;
-                                        local_bytes = local_bytes.saturating_add(size);
-                                        discovered.push(DiscoveredChild {
-                                            name,
-                                            kind: NodeKind::File,
-                                            safety,
-                                            size,
-                                            dir_path: None,
-                                        });
+                                        continue;
                                     }
-                                }
-                            }
-                            Err(e) => {
-                                if e.kind() == ErrorKind::PermissionDenied {
-                                    local_denied += 1;
-                                }
-                            }
-                        }
-
-                        if local_files > 0 {
-                            files_scanned.fetch_add(local_files, Ordering::Relaxed);
-                        }
-                        if local_bytes > 0 {
-                            bytes_scanned.fetch_add(local_bytes, Ordering::Relaxed);
-                        }
-                        if local_denied > 0 {
-                            skipped_access_denied.fetch_add(local_denied, Ordering::Relaxed);
-                        }
-
-                        let mut new_dirs = Vec::new();
-                        if !discovered.is_empty() && !cancel.load(Ordering::Relaxed) {
-                            let mut tree_guard = tree.lock().expect("tree lock poisoned");
-                            for item in discovered {
-                                let child_id = tree_guard.add_child(
-                                    parent_id,
-                                    item.name,
-                                    item.kind,
-                                    item.safety,
-                                    item.size,
-                                );
-                                if let Some(sub_path) = item.dir_path {
-                                    new_dirs.push((child_id, sub_path));
-                                }
-                            }
-                        }
-
-                        {
-                            let mut state = work_lock.lock().expect("work_lock poisoned");
-                            state.active_workers -= 1;
-                            if !cancel.load(Ordering::Relaxed) {
-                                state.queue.extend(new_dirs);
-                            }
-                            work_cv.notify_all();
-                        }
-
-                        if !cancel.load(Ordering::Relaxed) {
-                            let mut emit_guard = emitter.lock().expect("emitter lock poisoned");
-                            if emit_guard.1.elapsed() >= PROGRESS_INTERVAL {
-                                emit_guard.1 = Instant::now();
-                                let progress = ScanProgress {
-                                    files_scanned: files_scanned.load(Ordering::Relaxed),
-                                    bytes_scanned: bytes_scanned.load(Ordering::Relaxed),
-                                    skipped_access_denied: skipped_access_denied
-                                        .load(Ordering::Relaxed),
-                                    current_path: dir_path,
                                 };
-                                (emit_guard.0)(ScanEvent::Progress(progress));
+
+                                let metadata = match entry.metadata() {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        if e.kind() == ErrorKind::PermissionDenied {
+                                            local_denied += 1;
+                                        }
+                                        continue;
+                                    }
+                                };
+
+                                let child_path = entry.path();
+                                let name = entry.file_name().to_string_lossy().into_owned();
+                                let safety = classify(&child_path, is_system_drive);
+                                let attrs = metadata.file_attributes();
+
+                                if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                                    discovered.push(DiscoveredChild {
+                                        name,
+                                        kind: NodeKind::ReparsePoint,
+                                        safety,
+                                        size: 0,
+                                        dir_path: None,
+                                    });
+                                } else if metadata.is_dir() {
+                                    let dir_path = if safety == SafetyClass::ProtectedSystem {
+                                        None
+                                    } else {
+                                        Some(child_path)
+                                    };
+                                    discovered.push(DiscoveredChild {
+                                        name,
+                                        kind: NodeKind::Directory,
+                                        safety,
+                                        size: 0,
+                                        dir_path,
+                                    });
+                                } else {
+                                    let size = metadata.len();
+                                    local_files += 1;
+                                    local_bytes = local_bytes.saturating_add(size);
+                                    discovered.push(DiscoveredChild {
+                                        name,
+                                        kind: NodeKind::File,
+                                        safety,
+                                        size,
+                                        dir_path: None,
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if e.kind() == ErrorKind::PermissionDenied {
+                                local_denied += 1;
                             }
                         }
                     }
-                });
-            }
-        });
 
-        let (mut on_event, _) = emitter.into_inner().expect("emitter lock poisoned");
-        if cancel.load(Ordering::Relaxed) {
-            on_event(ScanEvent::Cancelled);
-            return;
+                    if local_files > 0 {
+                        files_scanned.fetch_add(local_files, Ordering::Relaxed);
+                    }
+                    if local_bytes > 0 {
+                        bytes_scanned.fetch_add(local_bytes, Ordering::Relaxed);
+                    }
+                    if local_denied > 0 {
+                        skipped_access_denied.fetch_add(local_denied, Ordering::Relaxed);
+                    }
+
+                    let mut new_dirs = Vec::new();
+                    if !discovered.is_empty() && !cancel.load(Ordering::Relaxed) {
+                        let mut tree_guard = tree.lock().expect("tree lock poisoned");
+                        for item in discovered {
+                            let child_id = tree_guard.add_child(
+                                parent_id,
+                                item.name,
+                                item.kind,
+                                item.safety,
+                                item.size,
+                            );
+                            if let Some(sub_path) = item.dir_path {
+                                new_dirs.push((child_id, sub_path));
+                            }
+                        }
+                    }
+
+                    {
+                        let mut state = work_lock.lock().expect("work_lock poisoned");
+                        state.active_workers -= 1;
+                        if !cancel.load(Ordering::Relaxed) {
+                            state.queue.extend(new_dirs);
+                        }
+                        work_cv.notify_all();
+                    }
+
+                    if !cancel.load(Ordering::Relaxed) {
+                        let mut emit_guard = emitter.lock().expect("emitter lock poisoned");
+                        if emit_guard.1.elapsed() >= PROGRESS_INTERVAL {
+                            emit_guard.1 = Instant::now();
+                            let progress = ScanProgress {
+                                files_scanned: files_scanned.load(Ordering::Relaxed),
+                                bytes_scanned: bytes_scanned.load(Ordering::Relaxed),
+                                skipped_access_denied: skipped_access_denied
+                                    .load(Ordering::Relaxed),
+                                current_path: dir_path,
+                            };
+                            (emit_guard.0)(ScanEvent::Progress(progress));
+                        }
+                    }
+                }
+            });
         }
+    });
 
-        let mut tree = tree.into_inner().expect("tree lock poisoned");
-        tree.finalize_aggregates();
-        on_event(ScanEvent::Finished(tree));
+    let (mut on_event, _) = emitter.into_inner().expect("emitter lock poisoned");
+    if cancel.load(Ordering::Relaxed) {
+        on_event(ScanEvent::Cancelled);
+        return;
+    }
+
+    let mut tree = tree.into_inner().expect("tree lock poisoned");
+    tree.finalize_aggregates();
+    on_event(ScanEvent::Finished(tree));
 }
 
 #[cfg(test)]
@@ -289,8 +288,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("system clock before UNIX_EPOCH")
             .as_nanos();
-        let dir = std::env::temp_dir()
-            .join(format!("discow_win_{name}_{}_{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("discow_win_{name}_{}_{nanos}", std::process::id()));
         fs::create_dir_all(&dir).expect("create temp dir");
         TempDirGuard {
             path: dir,
@@ -353,7 +352,10 @@ mod tests {
                 assert!(child.children.is_empty());
             }
         }
-        assert!(saw_reparse, "expected junction to be recorded as ReparsePoint");
+        assert!(
+            saw_reparse,
+            "expected junction to be recorded as ReparsePoint"
+        );
     }
 
     #[test]

@@ -1,3 +1,14 @@
-target/
+# Rust / Cargo
+/target/
+/dist/
+**/*.rs.bk
+*.pdb
+
+# Local agent workspace
 .superpowers/
 
+# OS / IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

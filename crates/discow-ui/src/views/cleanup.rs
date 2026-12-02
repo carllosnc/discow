@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use discow_core::CleanableCategory;
 use gpui::{
-    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, ease_out_quint, px, uniform_list,
+    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, ease_out_quint, px, uniform_list,
 };
 use gpui_component::StyledExt;
 
@@ -12,7 +12,11 @@ use crate::state::DiscowApp;
 use crate::theme::{DiscowTheme, format_bytes, format_count};
 
 const CATEGORIES: [(CleanableCategory, &str, &str); 4] = [
-    (CleanableCategory::BuildArtifacts, "Build Artifacts", "Build"),
+    (
+        CleanableCategory::BuildArtifacts,
+        "Build Artifacts",
+        "Build",
+    ),
     (CleanableCategory::WindowsTemp, "Windows Temp", "Temp"),
     (CleanableCategory::PackageCaches, "Package Caches", "Cache"),
     (CleanableCategory::AppCaches, "App & Browser", "App"),
@@ -38,8 +42,6 @@ impl DiscowApp {
                 .p_6()
                 .rounded(px(DiscowTheme::SECTION_RADIUS))
                 .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-                .border_1()
-                .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
                 .child(icon(
                     PhosphorIcon::Broom,
                     36.0,
@@ -75,11 +77,15 @@ impl DiscowApp {
             .map(|(idx, _)| idx)
             .collect();
         let visible_count = visible_indices.len();
-        let all_visible_selected = visible_count > 0
-            && visible_indices.iter().all(|&idx| {
+        let visible_selected_count = visible_indices
+            .iter()
+            .filter(|&&idx| {
                 self.selected_cleanup_targets
                     .contains(&self.cleanup_targets[idx].node_id)
-            });
+            })
+            .count();
+        let all_visible_selected = visible_count > 0 && visible_selected_count == visible_count;
+        let any_visible_selected = visible_selected_count > 0;
 
         let mut summary_strip = div()
             .flex()
@@ -103,20 +109,18 @@ impl DiscowApp {
             }
 
             let all_selected = count > 0 && cat_selected == count;
-            let some_selected = cat_selected > 0 && cat_selected < count;
             let is_filtered = active_filter == Some(*category);
             let cat = *category;
 
-            let border_color = if is_filtered {
-                DiscowTheme::color(DiscowTheme::BORDER_SUBTLE_ACTIVE)
-            } else {
-                DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE)
-            };
-
             let bg_color = if is_filtered {
-                DiscowTheme::color(DiscowTheme::BG_HOVER)
+                DiscowTheme::color(0x172336)
             } else {
                 DiscowTheme::color(DiscowTheme::BG_CANVAS)
+            };
+            let border_color = if is_filtered {
+                DiscowTheme::color(DiscowTheme::COLOR_USER)
+            } else {
+                gpui::transparent_black()
             };
 
             let mut card = div()
@@ -149,50 +153,25 @@ impl DiscowApp {
                     }));
             }
 
-            let mut checkbox_btn = div()
-                .id(SharedString::from(format!("cleanup-cat-check-{idx}")))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0();
-
-            if count > 0 {
-                checkbox_btn = checkbox_btn
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _ev, _win, cx| {
-                        cx.stop_propagation();
-                        app.toggle_cleanup_category(cat, cx);
-                    }))
-                    .child(render_category_checkbox(all_selected, some_selected));
-            } else {
-                checkbox_btn = checkbox_btn.child(render_category_checkbox(false, false));
-            }
-
-            let top_right = if is_filtered {
-                div()
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(999.0))
-                    .bg(DiscowTheme::color(DiscowTheme::COLOR_USER))
-                    .text_size(px(11.0))
-                    .font_semibold()
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                    .flex_shrink_0()
-                    .child("Filtered")
-                    .into_any_element()
-            } else {
-                div()
-                    .px(px(7.0))
-                    .py(px(1.0))
-                    .rounded(px(999.0))
-                    .bg(DiscowTheme::color(DiscowTheme::BG_HOVER))
-                    .font_family(DiscowTheme::FONT_MONO)
-                    .text_size(DiscowTheme::text_xs())
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                    .flex_shrink_0()
-                    .child(format_count(count as u64))
-                    .into_any_element()
-            };
+            let count_pill = div()
+                .px(px(7.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(if is_filtered {
+                    DiscowTheme::color(DiscowTheme::COLOR_USER)
+                } else {
+                    DiscowTheme::color(DiscowTheme::BG_HOVER)
+                })
+                .font_family(DiscowTheme::FONT_MONO)
+                .text_size(DiscowTheme::text_xs())
+                .font_semibold()
+                .text_color(if is_filtered {
+                    DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
+                } else {
+                    DiscowTheme::color(DiscowTheme::TEXT_DIM)
+                })
+                .flex_shrink_0()
+                .child(format_count(count as u64));
 
             let selection_label = if count == 0 {
                 "Empty".to_string()
@@ -214,28 +193,19 @@ impl DiscowApp {
                         .gap_2()
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
                                 .min_w_0()
                                 .flex_1()
-                                .child(checkbox_btn)
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(DiscowTheme::text_sm())
-                                        .font_semibold()
-                                        .text_color(if count > 0 {
-                                            DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
-                                        } else {
-                                            DiscowTheme::color(DiscowTheme::TEXT_DIM)
-                                        })
-                                        .child(*label),
-                                ),
+                                .truncate()
+                                .text_size(DiscowTheme::text_sm())
+                                .font_semibold()
+                                .text_color(if count > 0 {
+                                    DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
+                                } else {
+                                    DiscowTheme::color(DiscowTheme::TEXT_DIM)
+                                })
+                                .child(*label),
                         )
-                        .child(top_right),
+                        .child(count_pill),
                 )
                 .child(
                     div()
@@ -247,8 +217,8 @@ impl DiscowApp {
                         .child(
                             div()
                                 .font_family(DiscowTheme::FONT_MONO)
-                                .text_size(DiscowTheme::text_lg())
-                                .font_semibold()
+                                .text_size(px(22.0))
+                                .font_bold()
                                 .text_color(if count > 0 {
                                     DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
                                 } else {
@@ -259,8 +229,9 @@ impl DiscowApp {
                         .child(
                             div()
                                 .text_size(DiscowTheme::text_xs())
+                                .font_medium()
                                 .text_color(if cat_selected > 0 {
-                                    DiscowTheme::color(DiscowTheme::TEXT_MUTED)
+                                    DiscowTheme::color(0x60A5FA)
                                 } else {
                                     DiscowTheme::color(DiscowTheme::TEXT_DIM)
                                 })
@@ -270,10 +241,10 @@ impl DiscowApp {
             );
         }
 
-        let select_all_label = if active_filter.is_some() {
-            "Select Visible"
+        let (select_label, deselect_label) = if active_filter.is_some() {
+            ("Select Visible", "Deselect Visible")
         } else {
-            "Select All"
+            ("Select All", "Deselect All")
         };
 
         let mut toolbar = div()
@@ -295,7 +266,7 @@ impl DiscowApp {
                     .child(render_toolbar_button(
                         "cleanup-select-all",
                         PhosphorIcon::CheckSquare,
-                        select_all_label,
+                        select_label,
                         !all_visible_selected && visible_count > 0,
                         cx.listener(|app, _ev, _win, cx| {
                             app.select_all_cleanup_targets(cx);
@@ -304,8 +275,8 @@ impl DiscowApp {
                     .child(render_toolbar_button(
                         "cleanup-clear",
                         PhosphorIcon::XCircle,
-                        "Clear",
-                        selected_count > 0,
+                        deselect_label,
+                        any_visible_selected,
                         cx.listener(|app, _ev, _win, cx| {
                             app.clear_cleanup_selection(cx);
                         }),
@@ -423,9 +394,7 @@ impl DiscowApp {
                                                 DiscowTheme::BORDER_HAIRLINE,
                                             ))
                                             .text_size(DiscowTheme::text_xs())
-                                            .text_color(DiscowTheme::color(
-                                                DiscowTheme::TEXT_MUTED,
-                                            ))
+                                            .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                                             .flex_shrink_0()
                                             .child(badge),
                                     )
@@ -482,9 +451,7 @@ impl DiscowApp {
                                             .rounded(px(999.0))
                                             .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
                                             .text_size(DiscowTheme::text_xs())
-                                            .text_color(DiscowTheme::color(
-                                                DiscowTheme::TEXT_MUTED,
-                                            ))
+                                            .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                                             .cursor_pointer()
                                             .opacity(0.0)
                                             .group_hover(group_name, |s| s.opacity(1.0))
@@ -526,6 +493,20 @@ impl DiscowApp {
         .flex_1()
         .w_full();
 
+        let selected_summary_text =
+            if active_filter.is_some() && selected_count > visible_selected_count {
+                format!(
+                    "{} selected (all categories)",
+                    format_count(selected_count as u64)
+                )
+            } else {
+                format!(
+                    "{} of {} selected",
+                    format_count(selected_count as u64),
+                    format_count(total_count as u64)
+                )
+            };
+
         let bottom_summary = if selected_count > 0 {
             div()
                 .flex()
@@ -536,11 +517,7 @@ impl DiscowApp {
                     div()
                         .text_size(DiscowTheme::text_sm())
                         .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                        .child(format!(
-                            "{} of {} selected",
-                            format_count(selected_count as u64),
-                            format_count(total_count as u64)
-                        )),
+                        .child(selected_summary_text),
                 )
                 .child(
                     div()
@@ -557,16 +534,12 @@ impl DiscowApp {
                         .child(format!("{} to free", format_bytes(selected_bytes))),
                 )
         } else {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(DiscowTheme::text_sm())
-                        .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
-                        .child("Select items above to move them to the Recycle Bin."),
-                )
+            div().flex().flex_row().items_center().child(
+                div()
+                    .text_size(DiscowTheme::text_sm())
+                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
+                    .child("Select items above to move them to the Recycle Bin."),
+            )
         };
 
         let bottom_bar = div()
@@ -607,8 +580,6 @@ impl DiscowApp {
             .w_full()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(toolbar)
             .child(list)
@@ -654,46 +625,6 @@ fn category_full_label(category: CleanableCategory) -> &'static str {
     "Other"
 }
 
-fn render_category_checkbox(all_selected: bool, some_selected: bool) -> impl IntoElement {
-    let active = all_selected || some_selected;
-    let mut box_el = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(16.0))
-        .h(px(16.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(if active {
-            DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
-        } else {
-            DiscowTheme::color(DiscowTheme::TEXT_DIM)
-        })
-        .bg(if all_selected {
-            DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
-        } else {
-            DiscowTheme::color(DiscowTheme::BG_CANVAS)
-        });
-
-    if all_selected {
-        box_el = box_el.child(icon(
-            PhosphorIcon::Check,
-            11.0,
-            DiscowTheme::color(DiscowTheme::BG_CANVAS),
-        ));
-    } else if some_selected {
-        box_el = box_el.child(
-            div()
-                .w(px(8.0))
-                .h(px(2.0))
-                .rounded(px(1.0))
-                .bg(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)),
-        );
-    }
-
-    box_el
-}
-
 fn render_checkbox(id: usize, checked: bool) -> impl IntoElement {
     let mut box_el = div()
         .flex()
@@ -704,12 +635,12 @@ fn render_checkbox(id: usize, checked: bool) -> impl IntoElement {
         .rounded(px(3.0))
         .border_1()
         .border_color(if checked {
-            DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
+            DiscowTheme::color(DiscowTheme::COLOR_USER)
         } else {
             DiscowTheme::color(DiscowTheme::TEXT_DIM)
         })
         .bg(if checked {
-            DiscowTheme::color(DiscowTheme::TEXT_PRIMARY)
+            DiscowTheme::color(DiscowTheme::COLOR_USER)
         } else {
             DiscowTheme::color(DiscowTheme::BG_CANVAS)
         });
@@ -719,7 +650,7 @@ fn render_checkbox(id: usize, checked: bool) -> impl IntoElement {
             icon(
                 PhosphorIcon::Check,
                 11.0,
-                DiscowTheme::color(DiscowTheme::BG_CANVAS),
+                DiscowTheme::color(DiscowTheme::TEXT_PRIMARY),
             )
             .with_animation(
                 ("cleanup-check-pop", id),

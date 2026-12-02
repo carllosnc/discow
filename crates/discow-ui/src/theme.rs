@@ -17,28 +17,28 @@ impl DiscowTheme {
     pub const TEXT_XL: f32 = 19.0;
 
     pub const SECTION_RADIUS: f32 = 12.0;
-    pub const SECTION_GAP: f32 = 8.0;
+    pub const SECTION_GAP: f32 = 12.0;
 
     // Tailwind CSS Neutral dark palette (floating section-based layout)
-    pub const BG_SHELL: u32 = 0x050505;        // outer window shell behind sections
-    pub const BG_CANVAS: u32 = 0x121212;       // section surface
-    pub const BG_SIDEBAR: u32 = 0x121212;      // sidebar section surface (matches dashboard)
-    pub const BG_SELECTED_ROW: u32 = 0x181818; // subtle selected row tint
-    pub const BG_HOVER: u32 = 0x1E1E1E;        // hover surface
-    pub const BG_ACTIVE_ROW: u32 = 0x262626;   // neutral-800
-    pub const BORDER_HAIRLINE: u32 = 0x262626; // neutral-800
+    pub const BG_SHELL: u32 = 0x050505; // outer window shell behind sections
+    pub const BG_CANVAS: u32 = 0x171717; // neutral-900 section surface
+    pub const BG_SIDEBAR: u32 = 0x171717; // sidebar section surface (matches dashboard)
+    pub const BG_SELECTED_ROW: u32 = 0x1D1D1D; // subtle selected row tint
+    pub const BG_HOVER: u32 = 0x222222; // hover surface
+    pub const BG_ACTIVE_ROW: u32 = 0x2A2A2A; // active/filtered surface
+    pub const BORDER_HAIRLINE: u32 = 0x2A2A2A; // internal dividers & controls
     pub const BORDER_SUBTLE_ACTIVE: u32 = 0x404040; // neutral-700
-    pub const TEXT_PRIMARY: u32 = 0xF5F5F5;    // neutral-100
-    pub const TEXT_MUTED: u32 = 0xA3A3A3;      // neutral-400
-    pub const TEXT_DIM: u32 = 0x737373;        // neutral-500
+    pub const TEXT_PRIMARY: u32 = 0xF5F5F5; // neutral-100
+    pub const TEXT_MUTED: u32 = 0xA3A3A3; // neutral-400
+    pub const TEXT_DIM: u32 = 0x737373; // neutral-500
 
     pub const COLOR_USER: u32 = 0x3B82F6;
     #[allow(dead_code)]
     pub const COLOR_CYAN: u32 = 0x06B6D4;
     pub const COLOR_CLEANABLE: u32 = 0xF59E0B;
-    pub const COLOR_READONLY: u32 = 0x737373;  // neutral-500
+    pub const COLOR_READONLY: u32 = 0x737373; // neutral-500
     pub const COLOR_FREE: u32 = 0x10B981;
-    pub const COLOR_BAR_FREE: u32 = 0xE5E5E5;  // neutral-200
+    pub const COLOR_BAR_FREE: u32 = 0xE5E5E5; // neutral-200
     pub const COLOR_DANGER: u32 = 0xEF4444;
 
     pub fn color(hex: u32) -> Hsla {

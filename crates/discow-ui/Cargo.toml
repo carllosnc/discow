@@ -1,12 +1,24 @@
 [package]
 name = "discow-ui"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "discow"
+path = "src/main.rs"
 
 [dependencies]
-discow-core = { path = "../discow-core" }
-discow-win = { path = "../discow-win" }
-gpui = { version = "=0.3.14", package = "gpui-pre" }
-gpui_platform = { version = "=0.3.14", package = "gpui-pre-platform" }
-gpui-component = "0.11.0"
-rfd = "0.15"
+discow-core.workspace = true
+discow-win.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

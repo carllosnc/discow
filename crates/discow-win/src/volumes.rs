@@ -21,8 +21,8 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
         return Vec::new();
     }
 
-    let system_drive = std::env::var_os("SystemDrive")
-        .map(|v| v.to_string_lossy().to_ascii_uppercase());
+    let system_drive =
+        std::env::var_os("SystemDrive").map(|v| v.to_string_lossy().to_ascii_uppercase());
 
     let mut volumes = Vec::new();
     for slice in buffer[..written as usize].split(|&c| c == 0) {

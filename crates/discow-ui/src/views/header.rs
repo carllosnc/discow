@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use discow_core::CapacitySegments;
 use gpui::{
-    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, TimedTransformation, Transformation, div,
-    ease_out_quint, px, relative,
+    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, TimedTransformation, Transformation, div, ease_out_quint,
+    px, relative,
 };
 use gpui_component::StyledExt;
 
@@ -138,8 +138,6 @@ impl DiscowApp {
             .gap_4()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .child(drive_summary)
             .child(actions)
     }
@@ -237,8 +235,6 @@ impl DiscowApp {
             .p_6()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .child(icon_el)
             .child(
                 div()
@@ -289,8 +285,6 @@ impl DiscowApp {
             .px_4()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(
                 div()
@@ -421,10 +415,12 @@ impl DiscowApp {
                             12.0,
                             DiscowTheme::color(DiscowTheme::COLOR_USER),
                         )
-                        .with_timed_transformation(TimedTransformation::rotation(
-                            Duration::from_millis(850),
-                            Transformation::default(),
-                        )),
+                        .with_timed_transformation(
+                            TimedTransformation::rotation(
+                                Duration::from_millis(850),
+                                Transformation::default(),
+                            ),
+                        ),
                     )
                     .child(
                         div()
@@ -566,8 +562,6 @@ impl DiscowApp {
             .gap_4()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .child(
                 div()
                     .text_size(DiscowTheme::text_xs())
@@ -597,7 +591,10 @@ pub(crate) fn usage_bar_color(used_ratio: f32) -> u32 {
     }
 }
 
-pub(crate) fn render_capacity_bar(total_bytes: u64, segments: CapacitySegments) -> impl IntoElement {
+pub(crate) fn render_capacity_bar(
+    total_bytes: u64,
+    segments: CapacitySegments,
+) -> impl IntoElement {
     let total = total_bytes.max(1) as f32;
     let mut bar = div()
         .flex()

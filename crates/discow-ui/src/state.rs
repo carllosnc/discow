@@ -15,7 +15,7 @@ use discow_win::{
     RecycleBinInfo, WinParallelScanner, empty_recycle_bin, list_volumes, open_in_explorer,
     query_recycle_bin, trash_path,
 };
-use gpui::{AsyncApp, Bounds, Context, Pixels, UniformListScrollHandle, WeakEntity};
+use gpui::{AsyncApp, Bounds, Context, FocusHandle, Pixels, UniformListScrollHandle, WeakEntity};
 
 use crate::theme::format_bytes;
 
@@ -87,6 +87,9 @@ enum DeleteWorkerEvent {
     },
 }
 
+/// Final outcome of a delete batch: (succeeded ids, rejected paths with reasons, refreshed volumes).
+type DeleteOutcome = (Vec<NodeId>, Vec<(PathBuf, String)>, Vec<VolumeInfo>);
+
 pub struct ActiveScan {
     pub generation: u64,
     pub cancel_flag: Arc<AtomicBool>,
@@ -130,6 +133,7 @@ pub struct DiscowApp {
     pub hovered_donut_subslice: Option<(usize, usize)>,
     pub delete_modal: Option<DeleteModalState>,
     pub donut_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub focus_handle: FocusHandle,
     pub refresh_anim_id: u64,
     pub results_anim_id: u64,
     pub modal_anim_id: u64,
@@ -138,12 +142,9 @@ pub struct DiscowApp {
 }
 
 impl DiscowApp {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let volumes = list_volumes();
-        let selected_volume = volumes
-            .iter()
-            .position(|v| v.is_system_drive)
-            .unwrap_or(0);
+        let selected_volume = volumes.iter().position(|v| v.is_system_drive).unwrap_or(0);
         let recycle_bin = query_recycle_bin();
 
         Self {
@@ -171,6 +172,7 @@ impl DiscowApp {
             hovered_donut_subslice: None,
             delete_modal: None,
             donut_bounds: Rc::new(Cell::new(None)),
+            focus_handle: cx.focus_handle(),
             refresh_anim_id: 0,
             results_anim_id: 0,
             modal_anim_id: 0,
@@ -209,9 +211,12 @@ impl DiscowApp {
     }
 
     fn volume_key(&self, index: usize) -> Option<String> {
-        self.volumes
-            .get(index)
-            .map(|v| v.root.to_string_lossy().replace('/', "\\").to_ascii_lowercase())
+        self.volumes.get(index).map(|v| {
+            v.root
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
     }
 
     fn save_active_scan_to_cache(&mut self) {
@@ -342,7 +347,7 @@ impl DiscowApp {
     }
 
     pub fn select_volume(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.volumes.len() || index == self.selected_volume {
+        if self.is_deleting || index >= self.volumes.len() || index == self.selected_volume {
             return;
         }
         self.tree_generation = self.tree_generation.wrapping_add(1);
@@ -352,7 +357,6 @@ impl DiscowApp {
         if restored {
             self.results_anim_id = self.results_anim_id.wrapping_add(1);
         }
-        self.is_deleting = false;
         self.status_message = None;
         self.hovered_donut_slice = None;
         self.hovered_donut_subslice = None;
@@ -507,47 +511,49 @@ impl DiscowApp {
         self.status_message = Some("Emptying Recycle Bin...".to_string());
         cx.notify();
 
-        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-            let (result, refreshed_volumes, refreshed_bin) = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = empty_recycle_bin();
-                    let volumes = list_volumes();
-                    let bin = query_recycle_bin();
-                    (result, volumes, bin)
-                })
-                .await;
+        cx.spawn(
+            async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+                let (result, refreshed_volumes, refreshed_bin) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = empty_recycle_bin();
+                        let volumes = list_volumes();
+                        let bin = query_recycle_bin();
+                        (result, volumes, bin)
+                    })
+                    .await;
 
-            let _ = this.update(cx, |app, cx| {
-                app.is_deleting = false;
-                app.refresh_volumes_preserving_selection(refreshed_volumes);
-                app.recycle_bin = refreshed_bin;
+                let _ = this.update(cx, |app, cx| {
+                    app.is_deleting = false;
+                    app.refresh_volumes_preserving_selection(refreshed_volumes);
+                    app.recycle_bin = refreshed_bin;
 
-                match result {
-                    Ok(()) => {
-                        let freed_bytes = total_bytes.saturating_sub(refreshed_bin.total_bytes);
-                        app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
-                            freed_bytes,
-                            item_count,
-                            error: None,
-                        });
-                        app.status_message = Some(format!(
-                            "Emptied Recycle Bin ({} freed)",
-                            format_bytes(freed_bytes)
-                        ));
+                    match result {
+                        Ok(()) => {
+                            let freed_bytes = total_bytes.saturating_sub(refreshed_bin.total_bytes);
+                            app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                                freed_bytes,
+                                item_count,
+                                error: None,
+                            });
+                            app.status_message = Some(format!(
+                                "Emptied Recycle Bin ({} freed)",
+                                format_bytes(freed_bytes)
+                            ));
+                        }
+                        Err(err) => {
+                            app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                                freed_bytes: 0,
+                                item_count: 0,
+                                error: Some(err),
+                            });
+                            app.status_message = Some("Failed to empty Recycle Bin".to_string());
+                        }
                     }
-                    Err(err) => {
-                        app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
-                            freed_bytes: 0,
-                            item_count: 0,
-                            error: Some(err),
-                        });
-                        app.status_message = Some("Failed to empty Recycle Bin".to_string());
-                    }
-                }
-                cx.notify();
-            });
-        })
+                    cx.notify();
+                });
+            },
+        )
         .detach();
     }
 
@@ -555,7 +561,9 @@ impl DiscowApp {
         if self.is_deleting {
             return;
         }
-        let Some(DeleteModalState::Confirm { targets: pending_ids }) = self.delete_modal.take()
+        let Some(DeleteModalState::Confirm {
+            targets: pending_ids,
+        }) = self.delete_modal.take()
         else {
             return;
         };
@@ -608,10 +616,9 @@ impl DiscowApp {
         std::thread::spawn(move || {
             let mut succeeded = Vec::new();
             let mut rejections = Vec::new();
-            let mut completed = 0usize;
             let mut reclaimed = 0u64;
 
-            for (id, path, size) in targets {
+            for (completed, (id, path, size)) in targets.into_iter().enumerate() {
                 let item_name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -629,7 +636,6 @@ impl DiscowApp {
                     }
                     Err(reason) => rejections.push((path, reason)),
                 }
-                completed += 1;
             }
 
             let refreshed_volumes = list_volumes();
@@ -640,138 +646,144 @@ impl DiscowApp {
             });
         });
 
-        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+        cx.spawn(
+            async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
 
-                let mut should_stop = false;
-                let update_res = this.update(cx, |app, cx| {
-                    if app.tree_generation != generation {
-                        should_stop = true;
-                        return;
-                    }
+                    let mut should_stop = false;
+                    let update_res = this.update(cx, |app, cx| {
+                        if app.tree_generation != generation {
+                            should_stop = true;
+                            return;
+                        }
 
-                    let mut latest_progress: Option<(usize, u64, String)> = None;
-                    let mut finished: Option<(Vec<NodeId>, Vec<(PathBuf, String)>, Vec<VolumeInfo>)> =
-                        None;
-                    let mut disconnected = false;
+                        let mut latest_progress: Option<(usize, u64, String)> = None;
+                        let mut finished: Option<DeleteOutcome> = None;
+                        let mut disconnected = false;
 
-                    loop {
-                        match rx.try_recv() {
-                            Ok(DeleteWorkerEvent::Progress {
-                                completed,
-                                reclaimed_bytes,
-                                current_item,
-                            }) => {
-                                latest_progress = Some((completed, reclaimed_bytes, current_item));
-                            }
-                            Ok(DeleteWorkerEvent::Finished {
-                                succeeded,
-                                rejections,
-                                refreshed_volumes,
-                            }) => {
-                                finished = Some((succeeded, rejections, refreshed_volumes));
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(DeleteWorkerEvent::Progress {
+                                    completed,
+                                    reclaimed_bytes,
+                                    current_item,
+                                }) => {
+                                    latest_progress =
+                                        Some((completed, reclaimed_bytes, current_item));
+                                }
+                                Ok(DeleteWorkerEvent::Finished {
+                                    succeeded,
+                                    rejections,
+                                    refreshed_volumes,
+                                }) => {
+                                    finished = Some((succeeded, rejections, refreshed_volumes));
+                                    break;
+                                }
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    if let Some((completed, reclaimed_bytes, current_item)) = latest_progress {
-                        app.delete_modal = Some(DeleteModalState::Deleting {
-                            completed,
-                            total_count,
-                            reclaimed_bytes,
-                            total_bytes,
-                            current_item,
-                        });
-                        cx.notify();
-                    }
+                        if let Some((completed, reclaimed_bytes, current_item)) = latest_progress {
+                            app.delete_modal = Some(DeleteModalState::Deleting {
+                                completed,
+                                total_count,
+                                reclaimed_bytes,
+                                total_bytes,
+                                current_item,
+                            });
+                            cx.notify();
+                        }
 
-                    if let Some((succeeded, rejections, refreshed_volumes)) = finished {
-                        app.is_deleting = false;
-                        app.refresh_volumes_preserving_selection(refreshed_volumes);
-                        app.recycle_bin = query_recycle_bin();
+                        if let Some((succeeded, rejections, refreshed_volumes)) = finished {
+                            app.is_deleting = false;
+                            app.refresh_volumes_preserving_selection(refreshed_volumes);
+                            app.recycle_bin = query_recycle_bin();
 
-                        let mut total_reclaimed = 0u64;
-                        let mut deleted_count = 0usize;
+                            let mut total_reclaimed = 0u64;
+                            let mut deleted_count = 0usize;
 
-                        if let Some(tree) = &mut app.tree {
-                            for id in succeeded {
-                                if let Ok(reclaimed_bytes) = tree.mark_deleted(id) {
-                                    total_reclaimed =
-                                        total_reclaimed.saturating_add(reclaimed_bytes);
-                                    deleted_count += 1;
-                                    app.selected_cleanup_targets.remove(&id);
-                                    app.explorer_expanded.remove(&id);
-                                }
-                            }
-
-                            if deleted_count > 0 {
-                                app.cleanup_targets = collect_cleanup_targets(tree);
-                                let active_target_ids: HashSet<NodeId> =
-                                    app.cleanup_targets.iter().map(|t| t.node_id).collect();
-                                app.selected_cleanup_targets
-                                    .retain(|id| active_target_ids.contains(id));
-
-                                if let Some(active_cat) = app.cleanup_category_filter
-                                    && !app.cleanup_targets.iter().any(|t| t.category == active_cat)
-                                {
-                                    app.cleanup_category_filter = None;
-                                }
-
-                                while tree.node(app.current_node).deleted {
-                                    if let Some(parent) = tree.node(app.current_node).parent {
-                                        app.current_node = parent;
-                                    } else {
-                                        app.current_node = tree.root();
-                                        break;
+                            if let Some(tree) = &mut app.tree {
+                                for id in succeeded {
+                                    if let Ok(reclaimed_bytes) = tree.mark_deleted(id) {
+                                        total_reclaimed =
+                                            total_reclaimed.saturating_add(reclaimed_bytes);
+                                        deleted_count += 1;
+                                        app.selected_cleanup_targets.remove(&id);
+                                        app.explorer_expanded.remove(&id);
                                     }
                                 }
 
-                                app.hovered_donut_slice = None;
-                                app.hovered_donut_subslice = None;
+                                if deleted_count > 0 {
+                                    app.cleanup_targets = collect_cleanup_targets(tree);
+                                    let active_target_ids: HashSet<NodeId> =
+                                        app.cleanup_targets.iter().map(|t| t.node_id).collect();
+                                    app.selected_cleanup_targets
+                                        .retain(|id| active_target_ids.contains(id));
+
+                                    if let Some(active_cat) = app.cleanup_category_filter
+                                        && !app
+                                            .cleanup_targets
+                                            .iter()
+                                            .any(|t| t.category == active_cat)
+                                    {
+                                        app.cleanup_category_filter = None;
+                                    }
+
+                                    while tree.node(app.current_node).deleted {
+                                        if let Some(parent) = tree.node(app.current_node).parent {
+                                            app.current_node = parent;
+                                        } else {
+                                            app.current_node = tree.root();
+                                            break;
+                                        }
+                                    }
+
+                                    app.hovered_donut_slice = None;
+                                    app.hovered_donut_subslice = None;
+                                }
                             }
-                        }
 
-                        let has_rejections = !rejections.is_empty();
-                        app.delete_modal = Some(DeleteModalState::Completed {
-                            deleted_count,
-                            reclaimed_bytes: total_reclaimed,
-                            rejections,
-                        });
+                            let has_rejections = !rejections.is_empty();
+                            app.delete_modal = Some(DeleteModalState::Completed {
+                                deleted_count,
+                                reclaimed_bytes: total_reclaimed,
+                                rejections,
+                            });
 
-                        if deleted_count > 0 {
-                            app.status_message = Some(format!(
-                                "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
-                                format_bytes(total_reclaimed)
-                            ));
-                        } else if has_rejections {
-                            app.status_message = Some("Recycle Bin rejected deletion".to_string());
-                        } else {
-                            app.status_message = None;
+                            if deleted_count > 0 {
+                                app.status_message = Some(format!(
+                                    "Moved {deleted_count} item(s) to Recycle Bin ({} reclaimed)",
+                                    format_bytes(total_reclaimed)
+                                ));
+                            } else if has_rejections {
+                                app.status_message =
+                                    Some("Recycle Bin rejected deletion".to_string());
+                            } else {
+                                app.status_message = None;
+                            }
+                            cx.notify();
+                            should_stop = true;
+                        } else if disconnected {
+                            app.is_deleting = false;
+                            app.delete_modal = None;
+                            cx.notify();
+                            should_stop = true;
                         }
-                        cx.notify();
-                        should_stop = true;
-                    } else if disconnected {
-                        app.is_deleting = false;
-                        app.delete_modal = None;
-                        cx.notify();
-                        should_stop = true;
+                    });
+
+                    if update_res.is_err() || should_stop {
+                        break;
                     }
-                });
-
-                if update_res.is_err() || should_stop {
-                    break;
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 
@@ -808,35 +820,20 @@ impl DiscowApp {
     }
 
     pub fn clear_cleanup_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.selected_cleanup_targets.is_empty() {
-            self.selected_cleanup_targets.clear();
-            cx.notify();
-        }
-    }
-
-    pub fn toggle_cleanup_category(&mut self, category: CleanableCategory, cx: &mut Context<Self>) {
-        let cat_ids: Vec<NodeId> = self
-            .cleanup_targets
-            .iter()
-            .filter(|t| t.category == category)
-            .map(|t| t.node_id)
-            .collect();
-        if cat_ids.is_empty() {
-            return;
-        }
-        let all_selected = cat_ids
-            .iter()
-            .all(|id| self.selected_cleanup_targets.contains(id));
-        if all_selected {
-            for id in cat_ids {
-                self.selected_cleanup_targets.remove(&id);
+        let filter = self.cleanup_category_filter;
+        let prev_len = self.selected_cleanup_targets.len();
+        if let Some(cat) = filter {
+            for target in &self.cleanup_targets {
+                if target.category == cat {
+                    self.selected_cleanup_targets.remove(&target.node_id);
+                }
             }
         } else {
-            for id in cat_ids {
-                self.selected_cleanup_targets.insert(id);
-            }
+            self.selected_cleanup_targets.clear();
         }
-        cx.notify();
+        if self.selected_cleanup_targets.len() != prev_len {
+            cx.notify();
+        }
     }
 
     pub fn selected_cleanup_bytes(&self) -> u64 {
@@ -877,32 +874,40 @@ impl DiscowApp {
     }
 
     pub fn start_scan_folder(&mut self, cx: &mut Context<Self>) {
+        if self.is_deleting {
+            return;
+        }
         let volumes = self.volumes.clone();
-        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-            let picked = cx
-                .background_executor()
-                .spawn(async { rfd::FileDialog::new().pick_folder() })
-                .await;
+        cx.spawn(
+            async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+                let picked = cx
+                    .background_executor()
+                    .spawn(async { rfd::FileDialog::new().pick_folder() })
+                    .await;
 
-            if let Some(path) = picked {
-                let target_vol_idx = volumes.iter().position(|v| path.starts_with(&v.root));
-                let is_system_drive = target_vol_idx
-                    .and_then(|idx| volumes.get(idx))
-                    .map(|v| v.is_system_drive)
-                    .unwrap_or(false);
+                if let Some(path) = picked {
+                    let target_vol_idx = volumes.iter().position(|v| path.starts_with(&v.root));
+                    let is_system_drive = target_vol_idx
+                        .and_then(|idx| volumes.get(idx))
+                        .map(|v| v.is_system_drive)
+                        .unwrap_or(false);
 
-                let _ = this.update(cx, |app, cx| {
-                    if let Some(idx) = target_vol_idx
-                        && idx != app.selected_volume
-                        && idx < app.volumes.len()
-                    {
-                        app.save_active_scan_to_cache();
-                        app.selected_volume = idx;
-                    }
-                    app.start_scan(path, is_system_drive, false, cx);
-                });
-            }
-        })
+                    let _ = this.update(cx, |app, cx| {
+                        if app.is_deleting {
+                            return;
+                        }
+                        if let Some(idx) = target_vol_idx
+                            && idx != app.selected_volume
+                            && idx < app.volumes.len()
+                        {
+                            app.save_active_scan_to_cache();
+                            app.selected_volume = idx;
+                        }
+                        app.start_scan(path, is_system_drive, false, cx);
+                    });
+                }
+            },
+        )
         .detach();
     }
 
@@ -913,6 +918,9 @@ impl DiscowApp {
         is_full_drive: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.is_deleting {
+            return;
+        }
         let vol_key = self
             .selected_volume_key()
             .unwrap_or_else(|| "__custom__".to_string());
@@ -969,136 +977,144 @@ impl DiscowApp {
             );
         });
 
-        cx.spawn(async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
+        cx.spawn(
+            async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
 
-                let mut should_stop = false;
-                let update_res = this.update(cx, |app, cx| {
-                    let is_current_generation = app
-                        .active_scans
-                        .get(&vol_key)
-                        .is_some_and(|scan| scan.generation == generation);
-                    if !is_current_generation {
-                        should_stop = true;
-                        return;
-                    }
+                    let mut should_stop = false;
+                    let update_res = this.update(cx, |app, cx| {
+                        let is_current_generation = app
+                            .active_scans
+                            .get(&vol_key)
+                            .is_some_and(|scan| scan.generation == generation);
+                        if !is_current_generation {
+                            should_stop = true;
+                            return;
+                        }
 
-                    let mut latest_progress: Option<ScanProgress> = None;
-                    let mut terminal_event: Option<ScanEvent> = None;
-                    let mut disconnected = false;
+                        let mut latest_progress: Option<ScanProgress> = None;
+                        let mut terminal_event: Option<ScanEvent> = None;
+                        let mut disconnected = false;
 
-                    loop {
-                        match rx.try_recv() {
-                            Ok(ScanEvent::Progress(p)) => {
-                                latest_progress = Some(p);
-                            }
-                            Ok(ev @ (ScanEvent::Finished(_) | ScanEvent::Cancelled | ScanEvent::Error(_))) => {
-                                terminal_event = Some(ev);
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(ScanEvent::Progress(p)) => {
+                                    latest_progress = Some(p);
+                                }
+                                Ok(
+                                    ev @ (ScanEvent::Finished(_)
+                                    | ScanEvent::Cancelled
+                                    | ScanEvent::Error(_)),
+                                ) => {
+                                    terminal_event = Some(ev);
+                                    break;
+                                }
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    let is_selected =
-                        app.selected_volume_key().as_deref() == Some(vol_key.as_str());
+                        let is_selected =
+                            app.selected_volume_key().as_deref() == Some(vol_key.as_str());
 
-                    if let Some(progress) = latest_progress {
-                        if let Some(scan) = app.active_scans.get_mut(&vol_key) {
-                            scan.progress = progress.clone();
+                        if let Some(progress) = latest_progress {
+                            if let Some(scan) = app.active_scans.get_mut(&vol_key) {
+                                scan.progress = progress.clone();
+                            }
+                            if is_selected {
+                                app.last_progress = Some(progress);
+                                cx.notify();
+                            }
                         }
-                        if is_selected {
-                            app.last_progress = Some(progress);
+
+                        if let Some(event) = terminal_event {
+                            let finished_scan = app.active_scans.remove(&vol_key);
+                            let last_progress = finished_scan.as_ref().map(|s| s.progress.clone());
+                            let finished_is_full_drive =
+                                finished_scan.as_ref().is_some_and(|s| s.is_full_drive);
+
+                            match event {
+                                ScanEvent::Finished(tree) => {
+                                    let cleanup_targets = collect_cleanup_targets(&tree);
+                                    let selected_cleanup_targets: HashSet<NodeId> = cleanup_targets
+                                        .iter()
+                                        .filter(|t| {
+                                            matches!(
+                                                t.category,
+                                                CleanableCategory::WindowsTemp
+                                                    | CleanableCategory::PackageCaches
+                                                    | CleanableCategory::AppCaches
+                                            )
+                                        })
+                                        .map(|t| t.node_id)
+                                        .collect();
+
+                                    app.refresh_volumes_preserving_selection(list_volumes());
+                                    app.recycle_bin = query_recycle_bin();
+
+                                    if app.selected_volume_key().as_deref()
+                                        == Some(vol_key.as_str())
+                                    {
+                                        app.cleanup_targets = cleanup_targets;
+                                        app.selected_cleanup_targets = selected_cleanup_targets;
+                                        app.cleanup_category_filter = None;
+                                        app.explorer_expanded.clear();
+                                        app.tree = Some(tree);
+                                        app.scan_is_full_drive = finished_is_full_drive;
+                                        app.current_node = NodeId(0);
+                                        app.last_progress = last_progress;
+                                        app.results_anim_id = app.results_anim_id.wrapping_add(1);
+                                        app.status_message = None;
+                                    } else {
+                                        app.scan_cache.insert(
+                                            vol_key.clone(),
+                                            CachedVolumeScan {
+                                                tree,
+                                                scan_is_full_drive: finished_is_full_drive,
+                                                current_node: NodeId(0),
+                                                cleanup_targets,
+                                                selected_cleanup_targets,
+                                                cleanup_category_filter: None,
+                                                explorer_expanded: HashSet::new(),
+                                                last_progress,
+                                            },
+                                        );
+                                    }
+                                }
+                                ScanEvent::Cancelled => {
+                                    if is_selected {
+                                        app.status_message = Some("Scan cancelled".to_string());
+                                    }
+                                }
+                                ScanEvent::Error(err) => {
+                                    app.scan_errors.insert(vol_key.clone(), err);
+                                    if is_selected {
+                                        app.status_message = None;
+                                    }
+                                }
+                                ScanEvent::Progress(_) => {}
+                            }
                             cx.notify();
+                            should_stop = true;
+                        } else if disconnected {
+                            app.active_scans.remove(&vol_key);
+                            cx.notify();
+                            should_stop = true;
                         }
+                    });
+
+                    if update_res.is_err() || should_stop {
+                        break;
                     }
-
-                    if let Some(event) = terminal_event {
-                        let finished_scan = app.active_scans.remove(&vol_key);
-                        let last_progress = finished_scan.as_ref().map(|s| s.progress.clone());
-                        let finished_is_full_drive =
-                            finished_scan.as_ref().is_some_and(|s| s.is_full_drive);
-
-                        match event {
-                            ScanEvent::Finished(tree) => {
-                                let cleanup_targets = collect_cleanup_targets(&tree);
-                                let selected_cleanup_targets: HashSet<NodeId> = cleanup_targets
-                                    .iter()
-                                    .filter(|t| {
-                                        matches!(
-                                            t.category,
-                                            CleanableCategory::WindowsTemp
-                                                | CleanableCategory::PackageCaches
-                                                | CleanableCategory::AppCaches
-                                        )
-                                    })
-                                    .map(|t| t.node_id)
-                                    .collect();
-
-                                app.refresh_volumes_preserving_selection(list_volumes());
-                                app.recycle_bin = query_recycle_bin();
-
-                                if app.selected_volume_key().as_deref() == Some(vol_key.as_str()) {
-                                    app.cleanup_targets = cleanup_targets;
-                                    app.selected_cleanup_targets = selected_cleanup_targets;
-                                    app.cleanup_category_filter = None;
-                                    app.explorer_expanded.clear();
-                                    app.tree = Some(tree);
-                                    app.scan_is_full_drive = finished_is_full_drive;
-                                    app.current_node = NodeId(0);
-                                    app.last_progress = last_progress;
-                                    app.results_anim_id = app.results_anim_id.wrapping_add(1);
-                                    app.status_message = None;
-                                } else {
-                                    app.scan_cache.insert(
-                                        vol_key.clone(),
-                                        CachedVolumeScan {
-                                            tree,
-                                            scan_is_full_drive: finished_is_full_drive,
-                                            current_node: NodeId(0),
-                                            cleanup_targets,
-                                            selected_cleanup_targets,
-                                            cleanup_category_filter: None,
-                                            explorer_expanded: HashSet::new(),
-                                            last_progress,
-                                        },
-                                    );
-                                }
-                            }
-                            ScanEvent::Cancelled => {
-                                if is_selected {
-                                    app.status_message = Some("Scan cancelled".to_string());
-                                }
-                            }
-                            ScanEvent::Error(err) => {
-                                app.scan_errors.insert(vol_key.clone(), err);
-                                if is_selected {
-                                    app.status_message = None;
-                                }
-                            }
-                            ScanEvent::Progress(_) => {}
-                        }
-                        cx.notify();
-                        should_stop = true;
-                    } else if disconnected {
-                        app.active_scans.remove(&vol_key);
-                        cx.notify();
-                        should_stop = true;
-                    }
-                });
-
-                if update_res.is_err() || should_stop {
-                    break;
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 

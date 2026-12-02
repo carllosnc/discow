@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use discow_core::{NodeId, NodeKind, SafetyClass, SizeTree};
 use gpui::{
-    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, ease_out_quint, px, relative,
+    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, ease_out_quint, px, relative,
 };
 use gpui_component::StyledExt;
 
@@ -72,11 +72,7 @@ impl DiscowApp {
             }
         };
 
-        let mut left_header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2();
+        let mut left_header = div().flex().flex_row().items_center().gap_2();
 
         if can_navigate_up {
             left_header = left_header.child(
@@ -127,8 +123,6 @@ impl DiscowApp {
             .gap_3()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(
                 div()
@@ -153,8 +147,6 @@ impl DiscowApp {
             .h_full()
             .rounded(px(DiscowTheme::SECTION_RADIUS))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
-            .border_1()
-            .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
             .overflow_hidden()
             .child(self.render_ranking_section(
                 "HEAVIEST FOLDERS",

@@ -166,7 +166,13 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
         CleanableCategory::AppCaches,
     ),
     (
-        &["bravesoftware", "brave-browser", "user data", "default", "cache"],
+        &[
+            "bravesoftware",
+            "brave-browser",
+            "user data",
+            "default",
+            "cache",
+        ],
         CleanableCategory::AppCaches,
     ),
     (

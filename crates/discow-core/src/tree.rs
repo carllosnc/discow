@@ -625,11 +625,41 @@ mod tests {
         let mut tree = SizeTree::new("C:\\".to_string(), PathBuf::from("C:\\"));
         let root = tree.root();
 
-        let f1 = tree.add_child(root, "f1.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 100);
-        let f2 = tree.add_child(root, "f2.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
-        let f3 = tree.add_child(root, "f3.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
-        let f4 = tree.add_child(root, "f4.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 200);
-        let _f5 = tree.add_child(root, "f5.bin".to_string(), NodeKind::File, SafetyClass::UserManageable, 50);
+        let f1 = tree.add_child(
+            root,
+            "f1.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            100,
+        );
+        let f2 = tree.add_child(
+            root,
+            "f2.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            200,
+        );
+        let f3 = tree.add_child(
+            root,
+            "f3.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            200,
+        );
+        let f4 = tree.add_child(
+            root,
+            "f4.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            200,
+        );
+        let _f5 = tree.add_child(
+            root,
+            "f5.bin".to_string(),
+            NodeKind::File,
+            SafetyClass::UserManageable,
+            50,
+        );
 
         tree.finalize_aggregates();
 

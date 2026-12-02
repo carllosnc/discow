@@ -909,15 +909,11 @@ fn render_modal_backdrop(
     }
 
     backdrop
-        .child(
-            div()
-                .child(dialog)
-                .with_animation(
-                    SharedString::from(format!("{id}-dialog-{anim_id}")),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px((1.0 - delta) * 8.0)),
-                ),
-        )
+        .child(div().child(dialog).with_animation(
+            SharedString::from(format!("{id}-dialog-{anim_id}")),
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px((1.0 - delta) * 8.0)),
+        ))
         .with_animation(
             SharedString::from(format!("{id}-bg-{anim_id}")),
             Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
