@@ -371,14 +371,10 @@ fn is_browser_profile_cache(segments: &[String]) -> bool {
     }
     let has_chromium_user_data = has_subsequence(segments, &["google", "chrome", "user data"])
         || has_subsequence(segments, &["bravesoftware", "brave-browser", "user data"]);
-    if has_chromium_user_data
+    has_chromium_user_data
         && segments
             .iter()
             .any(|s| matches!(s.as_str(), "cache" | "code cache" | "gpucache"))
-    {
-        return true;
-    }
-    false
 }
 
 fn is_excluded_build_artifact_location(ancestors: &[String]) -> bool {
