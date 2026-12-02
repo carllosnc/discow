@@ -1,10 +1,14 @@
 <p align="center">
-  <img src="assets/logo/discow-icon.svg" alt="discow logo" width="128" height="128">
+  <img src="assets/logo/discow-logo.png" alt="discow logo" width="128" height="128">
 </p>
 
 <h1 align="center">discow</h1>
 
 <p align="center">A fast, safe Windows disk usage analyzer and cleaner built with <strong>Rust</strong> and <strong>GPUI</strong>.</p>
+
+<p align="center">
+  <img src="assets/screenshot-overview.jpg" alt="discow overview screenshot" width="100%">
+</p>
 
 ---
 
