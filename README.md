@@ -7,7 +7,6 @@
 <p align="center">A fast, safe Windows disk usage analyzer and cleaner built with <strong>Rust</strong> and <strong>GPUI</strong>.</p>
 
 <p align="center">
-  <a href="https://github.com/carllosnc/discow/releases/latest"><img src="https://img.shields.io/github/v/release/carllosnc/discow" alt="Latest Release"></a>
   <a href="https://github.com/carllosnc/discow/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/carllosnc/discow/ci.yml?branch=main&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4" alt="Windows 10/11">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/carllosnc/discow" alt="License"></a>
