@@ -195,10 +195,25 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
         ],
         CleanableCategory::AppCaches,
     ),
+    // Microsoft Edge (Stable and Beta channels)
+    (
+        &["appdata", "local", "microsoft", "edge", "user data", "default", "cache"],
+        CleanableCategory::AppCaches,
+    ),
+    (
+        &["appdata", "local", "microsoft", "edge", "user data", "default", "code cache"],
+        CleanableCategory::AppCaches,
+    ),
+    (
+        &["appdata", "local", "microsoft", "edge", "user data", "default", "gpucache"],
+        CleanableCategory::AppCaches,
+    ),
+    // Firefox (with additional profiles)
     (
         &["mozilla", "firefox", "profiles"],
         CleanableCategory::Other, // handled dynamically below for `cache2`
     ),
+    // Discord
     (
         &["appdata", "roaming", "discord", "cache"],
         CleanableCategory::AppCaches,
@@ -211,6 +226,7 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
         &["appdata", "roaming", "discord", "gpucache"],
         CleanableCategory::AppCaches,
     ),
+    // Visual Studio Code
     (
         &["appdata", "roaming", "code", "cache"],
         CleanableCategory::AppCaches,
@@ -223,6 +239,7 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
         &["appdata", "roaming", "code", "gpucache"],
         CleanableCategory::AppCaches,
     ),
+    // Cursor
     (
         &["appdata", "roaming", "cursor", "cache"],
         CleanableCategory::AppCaches,
@@ -235,6 +252,7 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
         &["appdata", "roaming", "cursor", "gpucache"],
         CleanableCategory::AppCaches,
     ),
+    // CapCut
     (
         &["appdata", "local", "capcut", "user data", "cache"],
         CleanableCategory::AppCaches,
@@ -370,7 +388,8 @@ fn is_browser_profile_cache(segments: &[String]) -> bool {
         return true;
     }
     let has_chromium_user_data = has_subsequence(segments, &["google", "chrome", "user data"])
-        || has_subsequence(segments, &["bravesoftware", "brave-browser", "user data"]);
+        || has_subsequence(segments, &["bravesoftware", "brave-browser", "user data"])
+        || has_subsequence(segments, &["appdata", "local", "microsoft", "edge", "user data"]);
     has_chromium_user_data
         && segments
             .iter()
