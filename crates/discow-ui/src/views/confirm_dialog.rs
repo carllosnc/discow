@@ -496,7 +496,7 @@ impl DiscowApp {
             .id("reject-delete-list")
             .flex()
             .flex_col()
-            .max_h(px(260.0))
+            .max_h(px(400.0))  // Increased from 260.0 to 400.0 for better readability
             .overflow_y_scroll()
             .border_b_1()
             .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE));
@@ -534,7 +534,7 @@ impl DiscowApp {
                                 .text_size(DiscowTheme::text_sm())
                                 .font_semibold()
                                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                                .truncate()
+                                .truncate()  // Keep truncate but with better layout
                                 .child(path_display),
                         )
                         .child(
@@ -546,7 +546,7 @@ impl DiscowApp {
                 )
                 .child(render_modal_button(
                     SharedString::from(format!("warning-open-explorer-btn-{idx}")),
-                    "Open in Explorer".to_string(),
+                    "Open".to_string(),  // Shortened from "Open in Explorer"
                     false,
                     true,
                     cx.listener(move |app, _ev, _win, cx| {
