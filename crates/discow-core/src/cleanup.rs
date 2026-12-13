@@ -197,15 +197,39 @@ const MULTI_SEGMENT_RULES: &[(&[&str], CleanableCategory)] = &[
     ),
     // Microsoft Edge (Stable and Beta channels)
     (
-        &["appdata", "local", "microsoft", "edge", "user data", "default", "cache"],
+        &[
+            "appdata",
+            "local",
+            "microsoft",
+            "edge",
+            "user data",
+            "default",
+            "cache",
+        ],
         CleanableCategory::AppCaches,
     ),
     (
-        &["appdata", "local", "microsoft", "edge", "user data", "default", "code cache"],
+        &[
+            "appdata",
+            "local",
+            "microsoft",
+            "edge",
+            "user data",
+            "default",
+            "code cache",
+        ],
         CleanableCategory::AppCaches,
     ),
     (
-        &["appdata", "local", "microsoft", "edge", "user data", "default", "gpucache"],
+        &[
+            "appdata",
+            "local",
+            "microsoft",
+            "edge",
+            "user data",
+            "default",
+            "gpucache",
+        ],
         CleanableCategory::AppCaches,
     ),
     // Firefox (with additional profiles)
@@ -389,7 +413,10 @@ fn is_browser_profile_cache(segments: &[String]) -> bool {
     }
     let has_chromium_user_data = has_subsequence(segments, &["google", "chrome", "user data"])
         || has_subsequence(segments, &["bravesoftware", "brave-browser", "user data"])
-        || has_subsequence(segments, &["appdata", "local", "microsoft", "edge", "user data"]);
+        || has_subsequence(
+            segments,
+            &["appdata", "local", "microsoft", "edge", "user data"],
+        );
     has_chromium_user_data
         && segments
             .iter()

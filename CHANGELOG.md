@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
+### Added
+- **Microsoft Edge Cache Detection**: Support for detecting Microsoft Edge Stable/Beta cache directories (`Cache`, `Code Cache`, `GPUCache`, and profile caches).
+- **Recycle Bin Emptying Progress**: Live polling of Recycle Bin item count and freed bytes with a progress bar and `X / Y items · A / B freed` counter in the Emptying Recycle Bin modal.
+- **Active Scan Guards**: Prevent Recycle Bin emptying and file/folder deletion actions while a scan is in progress, disabling triggers across the Sidebar, Quick Cleanup, and Explorer views.
+
+### Changed
+- **Deleting Items Modal**: Improved readability with larger typography (`text_md` stats, `text_sm` current item) and a wider `360px` progress bar and item layout.
+- **Rejected Items Modal**: Widened the dialog to `720px`, removed path truncation so full rejected paths are visible, and added human-readable summaries for common Windows `trash` errors.
+
+### Fixed
+- **Deletion Progress Tracking**: Track processed bytes alongside item counts and emit progress updates before and after each item is moved to the Recycle Bin, using byte-based ratios when available.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

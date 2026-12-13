@@ -1152,11 +1152,11 @@ dependencies = [
 
 [[package]]
 name = "discow-core"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "discow-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "discow-core",
  "discow-win",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "discow-win"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "discow-core",
  "trash",
