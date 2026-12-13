@@ -172,7 +172,7 @@ impl DiscowApp {
 
     fn render_recycle_bin_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_items = self.recycle_bin.item_count > 0 || self.recycle_bin.total_bytes > 0;
-        let can_empty = has_items && !self.is_deleting;
+        let can_empty = has_items && !self.is_deleting && !self.has_active_scans();
 
         let size_label = if has_items {
             format_bytes(self.recycle_bin.total_bytes)
