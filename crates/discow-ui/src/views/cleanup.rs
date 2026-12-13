@@ -66,7 +66,7 @@ impl DiscowApp {
         let selected_count = self.selected_cleanup_targets.len();
         let selected_bytes = self.selected_cleanup_bytes();
         let total_count = self.cleanup_targets.len();
-        let can_delete = selected_count > 0 && !self.is_deleting;
+        let can_delete = selected_count > 0 && !self.is_deleting && !self.has_active_scans();
         let active_filter = self.cleanup_category_filter;
 
         let visible_indices: Vec<usize> = self

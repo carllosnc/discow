@@ -51,6 +51,7 @@ pub enum DeleteModalState {
         completed: usize,
         total_count: usize,
         reclaimed_bytes: u64,
+        processed_bytes: u64,
         total_bytes: u64,
         current_item: String,
     },
@@ -64,7 +65,9 @@ pub enum DeleteModalState {
         total_bytes: u64,
     },
     EmptyingRecycleBin {
-        item_count: u64,
+        completed_items: u64,
+        total_items: u64,
+        freed_bytes: u64,
         total_bytes: u64,
     },
     EmptiedRecycleBin {
@@ -78,12 +81,25 @@ enum DeleteWorkerEvent {
     Progress {
         completed: usize,
         reclaimed_bytes: u64,
+        processed_bytes: u64,
         current_item: String,
     },
     Finished {
         succeeded: Vec<NodeId>,
         rejections: Vec<(PathBuf, String)>,
         refreshed_volumes: Vec<VolumeInfo>,
+    },
+}
+
+enum EmptyBinWorkerEvent {
+    Progress {
+        completed_items: u64,
+        freed_bytes: u64,
+    },
+    Finished {
+        result: Result<(), String>,
+        refreshed_volumes: Vec<VolumeInfo>,
+        refreshed_bin: RecycleBinInfo,
     },
 }
 
@@ -192,6 +208,10 @@ impl DiscowApp {
 
     pub fn is_scanning(&self) -> bool {
         self.is_volume_scanning(self.selected_volume)
+    }
+
+    pub fn has_active_scans(&self) -> bool {
+        !self.active_scans.is_empty()
     }
 
     pub fn current_scan_state(&self) -> ScanState {
@@ -438,6 +458,12 @@ impl DiscowApp {
         if self.is_deleting {
             return;
         }
+        if self.has_active_scans() {
+            self.status_message =
+                Some("Cannot delete items while a scan is in progress.".to_string());
+            cx.notify();
+            return;
+        }
         let Some(tree) = &self.tree else {
             return;
         };
@@ -478,6 +504,12 @@ impl DiscowApp {
         if self.is_deleting {
             return;
         }
+        if self.has_active_scans() {
+            self.status_message =
+                Some("Cannot empty Recycle Bin while a scan is in progress.".to_string());
+            cx.notify();
+            return;
+        }
         self.recycle_bin = query_recycle_bin();
         if self.recycle_bin.item_count == 0 && self.recycle_bin.total_bytes == 0 {
             cx.notify();
@@ -495,6 +527,13 @@ impl DiscowApp {
         if self.is_deleting {
             return;
         }
+        if self.has_active_scans() {
+            self.delete_modal = None;
+            self.status_message =
+                Some("Cannot empty Recycle Bin while a scan is in progress.".to_string());
+            cx.notify();
+            return;
+        }
         let Some(DeleteModalState::ConfirmEmptyRecycleBin {
             item_count,
             total_bytes,
@@ -505,53 +544,137 @@ impl DiscowApp {
 
         self.is_deleting = true;
         self.delete_modal = Some(DeleteModalState::EmptyingRecycleBin {
-            item_count,
+            completed_items: 0,
+            total_items: item_count,
+            freed_bytes: 0,
             total_bytes,
         });
         self.status_message = Some("Emptying Recycle Bin...".to_string());
         cx.notify();
 
+        let (tx, rx) = std::sync::mpsc::channel::<EmptyBinWorkerEvent>();
+        std::thread::spawn(move || {
+            let empty_handle = std::thread::spawn(empty_recycle_bin);
+            while !empty_handle.is_finished() {
+                std::thread::sleep(Duration::from_millis(120));
+                let current = query_recycle_bin();
+                let completed_items = item_count.saturating_sub(current.item_count);
+                let freed_bytes = total_bytes.saturating_sub(current.total_bytes);
+                let _ = tx.send(EmptyBinWorkerEvent::Progress {
+                    completed_items,
+                    freed_bytes,
+                });
+            }
+
+            let result = empty_handle
+                .join()
+                .unwrap_or_else(|_| Err("Recycle Bin worker thread panicked".to_string()));
+            let refreshed_volumes = list_volumes();
+            let refreshed_bin = query_recycle_bin();
+            let _ = tx.send(EmptyBinWorkerEvent::Finished {
+                result,
+                refreshed_volumes,
+                refreshed_bin,
+            });
+        });
+
         cx.spawn(
             async move |this: WeakEntity<DiscowApp>, cx: &mut AsyncApp| {
-                let (result, refreshed_volumes, refreshed_bin) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result = empty_recycle_bin();
-                        let volumes = list_volumes();
-                        let bin = query_recycle_bin();
-                        (result, volumes, bin)
-                    })
-                    .await;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
 
-                let _ = this.update(cx, |app, cx| {
-                    app.is_deleting = false;
-                    app.refresh_volumes_preserving_selection(refreshed_volumes);
-                    app.recycle_bin = refreshed_bin;
+                    let mut should_stop = false;
+                    let update_res = this.update(cx, |app, cx| {
+                        let mut latest_progress: Option<(u64, u64)> = None;
+                        let mut finished: Option<(
+                            Result<(), String>,
+                            Vec<VolumeInfo>,
+                            RecycleBinInfo,
+                        )> = None;
+                        let mut disconnected = false;
 
-                    match result {
-                        Ok(()) => {
-                            let freed_bytes = total_bytes.saturating_sub(refreshed_bin.total_bytes);
-                            app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                        loop {
+                            match rx.try_recv() {
+                                Ok(EmptyBinWorkerEvent::Progress {
+                                    completed_items,
+                                    freed_bytes,
+                                }) => {
+                                    latest_progress = Some((completed_items, freed_bytes));
+                                }
+                                Ok(EmptyBinWorkerEvent::Finished {
+                                    result,
+                                    refreshed_volumes,
+                                    refreshed_bin,
+                                }) => {
+                                    finished = Some((result, refreshed_volumes, refreshed_bin));
+                                    break;
+                                }
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if let Some((completed_items, freed_bytes)) = latest_progress {
+                            app.delete_modal = Some(DeleteModalState::EmptyingRecycleBin {
+                                completed_items,
+                                total_items: item_count,
                                 freed_bytes,
-                                item_count,
-                                error: None,
+                                total_bytes,
                             });
-                            app.status_message = Some(format!(
-                                "Emptied Recycle Bin ({} freed)",
-                                format_bytes(freed_bytes)
-                            ));
+                            cx.notify();
                         }
-                        Err(err) => {
-                            app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
-                                freed_bytes: 0,
-                                item_count: 0,
-                                error: Some(err),
-                            });
-                            app.status_message = Some("Failed to empty Recycle Bin".to_string());
+
+                        if let Some((result, refreshed_volumes, refreshed_bin)) = finished {
+                            app.is_deleting = false;
+                            app.refresh_volumes_preserving_selection(refreshed_volumes);
+                            app.recycle_bin = refreshed_bin;
+
+                            match result {
+                                Ok(()) => {
+                                    let freed_bytes =
+                                        total_bytes.saturating_sub(refreshed_bin.total_bytes);
+                                    app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                                        freed_bytes,
+                                        item_count,
+                                        error: None,
+                                    });
+                                    app.status_message = Some(format!(
+                                        "Emptied Recycle Bin ({} freed)",
+                                        format_bytes(freed_bytes)
+                                    ));
+                                }
+                                Err(err) => {
+                                    app.delete_modal = Some(DeleteModalState::EmptiedRecycleBin {
+                                        freed_bytes: 0,
+                                        item_count: 0,
+                                        error: Some(err),
+                                    });
+                                    app.status_message =
+                                        Some("Failed to empty Recycle Bin".to_string());
+                                }
+                            }
+                            cx.notify();
+                            should_stop = true;
+                        } else if disconnected {
+                            app.is_deleting = false;
+                            app.delete_modal = None;
+                            app.status_message = Some(
+                                "Failed to empty Recycle Bin: worker disconnected".to_string(),
+                            );
+                            cx.notify();
+                            should_stop = true;
                         }
+                    });
+
+                    if should_stop || update_res.is_err() {
+                        break;
                     }
-                    cx.notify();
-                });
+                }
             },
         )
         .detach();
@@ -559,6 +682,13 @@ impl DiscowApp {
 
     pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
         if self.is_deleting {
+            return;
+        }
+        if self.has_active_scans() {
+            self.delete_modal = None;
+            self.status_message =
+                Some("Cannot delete items while a scan is in progress.".to_string());
+            cx.notify();
             return;
         }
         let Some(DeleteModalState::Confirm {
@@ -606,6 +736,7 @@ impl DiscowApp {
             completed: 0,
             total_count,
             reclaimed_bytes: 0,
+            processed_bytes: 0,
             total_bytes,
             current_item: first_item,
         });
@@ -617,16 +748,18 @@ impl DiscowApp {
             let mut succeeded = Vec::new();
             let mut rejections = Vec::new();
             let mut reclaimed = 0u64;
+            let mut processed = 0u64;
 
-            for (completed, (id, path, size)) in targets.into_iter().enumerate() {
+            for (idx, (id, path, size)) in targets.into_iter().enumerate() {
                 let item_name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 let _ = tx.send(DeleteWorkerEvent::Progress {
-                    completed,
+                    completed: idx,
                     reclaimed_bytes: reclaimed,
-                    current_item: item_name,
+                    processed_bytes: processed,
+                    current_item: item_name.clone(),
                 });
 
                 match trash_path(&path) {
@@ -636,6 +769,14 @@ impl DiscowApp {
                     }
                     Err(reason) => rejections.push((path, reason)),
                 }
+                processed = processed.saturating_add(size);
+
+                let _ = tx.send(DeleteWorkerEvent::Progress {
+                    completed: idx + 1,
+                    reclaimed_bytes: reclaimed,
+                    processed_bytes: processed,
+                    current_item: item_name,
+                });
             }
 
             let refreshed_volumes = list_volumes();
@@ -660,7 +801,7 @@ impl DiscowApp {
                             return;
                         }
 
-                        let mut latest_progress: Option<(usize, u64, String)> = None;
+                        let mut latest_progress: Option<(usize, u64, u64, String)> = None;
                         let mut finished: Option<DeleteOutcome> = None;
                         let mut disconnected = false;
 
@@ -669,10 +810,15 @@ impl DiscowApp {
                                 Ok(DeleteWorkerEvent::Progress {
                                     completed,
                                     reclaimed_bytes,
+                                    processed_bytes,
                                     current_item,
                                 }) => {
-                                    latest_progress =
-                                        Some((completed, reclaimed_bytes, current_item));
+                                    latest_progress = Some((
+                                        completed,
+                                        reclaimed_bytes,
+                                        processed_bytes,
+                                        current_item,
+                                    ));
                                 }
                                 Ok(DeleteWorkerEvent::Finished {
                                     succeeded,
@@ -690,11 +836,14 @@ impl DiscowApp {
                             }
                         }
 
-                        if let Some((completed, reclaimed_bytes, current_item)) = latest_progress {
+                        if let Some((completed, reclaimed_bytes, processed_bytes, current_item)) =
+                            latest_progress
+                        {
                             app.delete_modal = Some(DeleteModalState::Deleting {
                                 completed,
                                 total_count,
                                 reclaimed_bytes,
+                                processed_bytes,
                                 total_bytes,
                                 current_item,
                             });

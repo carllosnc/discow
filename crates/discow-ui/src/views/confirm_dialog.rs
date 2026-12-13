@@ -28,6 +28,7 @@ impl DiscowApp {
                 completed,
                 total_count,
                 reclaimed_bytes,
+                processed_bytes,
                 total_bytes,
                 current_item,
             } => self
@@ -35,6 +36,7 @@ impl DiscowApp {
                     *completed,
                     *total_count,
                     *reclaimed_bytes,
+                    *processed_bytes,
                     *total_bytes,
                     current_item,
                 )
@@ -53,10 +55,17 @@ impl DiscowApp {
                 .render_confirm_empty_bin_modal(*item_count, *total_bytes, cx)
                 .into_any_element(),
             DeleteModalState::EmptyingRecycleBin {
-                item_count,
+                completed_items,
+                total_items,
+                freed_bytes,
                 total_bytes,
             } => self
-                .render_emptying_bin_modal(*item_count, *total_bytes)
+                .render_emptying_bin_modal(
+                    *completed_items,
+                    *total_items,
+                    *freed_bytes,
+                    *total_bytes,
+                )
                 .into_any_element(),
             DeleteModalState::EmptiedRecycleBin {
                 freed_bytes,
@@ -286,14 +295,16 @@ impl DiscowApp {
         completed: usize,
         total_count: usize,
         reclaimed_bytes: u64,
+        processed_bytes: u64,
         total_bytes: u64,
         current_item: &str,
     ) -> impl IntoElement {
-        let ratio = if total_count > 0 {
-            (completed as f32 / total_count as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let ratio = deletion_progress_ratio(
+            completed as u64,
+            total_count as u64,
+            processed_bytes,
+            total_bytes,
+        );
         let stats = format!(
             "{} / {} items · {} / {}",
             format_count(completed as u64),
@@ -342,13 +353,13 @@ impl DiscowApp {
                 div()
                     .text_center()
                     .font_family(DiscowTheme::FONT_MONO)
-                    .text_size(DiscowTheme::text_xs())
+                    .text_size(DiscowTheme::text_md())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                     .child(stats),
             )
             .child(
                 div()
-                    .w(px(320.0))
+                    .w(px(360.0))
                     .max_w(relative(1.0))
                     .h(px(6.0))
                     .rounded(px(3.0))
@@ -365,12 +376,12 @@ impl DiscowApp {
         if !current_item.is_empty() {
             dialog = dialog.child(
                 div()
-                    .w(px(320.0))
+                    .w(px(360.0))
                     .max_w(relative(1.0))
                     .text_center()
                     .truncate()
-                    .text_size(DiscowTheme::text_xs())
-                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_DIM))
+                    .text_size(DiscowTheme::text_sm())
+                    .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                     .child(current_item.to_string()),
             );
         }
@@ -534,19 +545,18 @@ impl DiscowApp {
                                 .text_size(DiscowTheme::text_sm())
                                 .font_semibold()
                                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_PRIMARY))
-                                .truncate()  // Keep truncate but with better layout
                                 .child(path_display),
                         )
                         .child(
                             div()
-                                .text_size(DiscowTheme::text_xs())
+                                .text_size(DiscowTheme::text_sm())
                                 .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
-                                .child(format!("Reason: {reason}")),
+                                .child(format_rejection_reason(reason)),
                         ),
                 )
                 .child(render_modal_button(
                     SharedString::from(format!("warning-open-explorer-btn-{idx}")),
-                    "Open".to_string(),  // Shortened from "Open in Explorer"
+                    "Open".to_string(), // Shortened from "Open in Explorer"
                     false,
                     true,
                     cx.listener(move |app, _ev, _win, cx| {
@@ -560,8 +570,8 @@ impl DiscowApp {
             .id("reject-delete-dialog")
             .flex()
             .flex_col()
-            .w(px(600.0))
-            .max_w(relative(0.9))
+            .w(px(720.0))
+            .max_w(relative(0.92))
             .bg(DiscowTheme::color(DiscowTheme::BG_CANVAS))
             .border_1()
             .border_color(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
@@ -737,10 +747,19 @@ impl DiscowApp {
         )
     }
 
-    fn render_emptying_bin_modal(&self, item_count: u64, total_bytes: u64) -> impl IntoElement {
+    fn render_emptying_bin_modal(
+        &self,
+        completed_items: u64,
+        total_items: u64,
+        freed_bytes: u64,
+        total_bytes: u64,
+    ) -> impl IntoElement {
+        let ratio = deletion_progress_ratio(completed_items, total_items, freed_bytes, total_bytes);
         let stats = format!(
-            "{} item(s) · {}",
-            format_count(item_count),
+            "{} / {} items · {} / {} freed",
+            format_count(completed_items),
+            format_count(total_items),
+            format_bytes(freed_bytes),
             format_bytes(total_bytes),
         );
 
@@ -751,7 +770,7 @@ impl DiscowApp {
             .items_center()
             .justify_center()
             .gap_3()
-            .w(px(420.0))
+            .w(px(440.0))
             .max_w(relative(0.9))
             .px_6()
             .py_6()
@@ -782,10 +801,26 @@ impl DiscowApp {
             )
             .child(
                 div()
+                    .text_center()
                     .font_family(DiscowTheme::FONT_MONO)
-                    .text_size(DiscowTheme::text_xs())
+                    .text_size(DiscowTheme::text_md())
                     .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
                     .child(stats),
+            )
+            .child(
+                div()
+                    .w(px(360.0))
+                    .max_w(relative(1.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .overflow_hidden()
+                    .bg(DiscowTheme::color(DiscowTheme::BORDER_HAIRLINE))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .bg(DiscowTheme::color(DiscowTheme::COLOR_USER)),
+                    ),
             );
 
         render_modal_backdrop(
@@ -961,4 +996,98 @@ fn render_modal_button(
         .active(|s| s.opacity(0.75))
         .on_click(on_click)
         .child(label)
+}
+
+fn format_rejection_reason(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("0x80270028")
+        || lower.contains("0x80070020")
+        || lower.contains("in use by another process")
+        || lower.contains("sharing violation")
+    {
+        return "In use by another process".to_string();
+    }
+    if lower.contains("0x80070005")
+        || lower.contains("access is denied")
+        || lower.contains("access denied")
+    {
+        return "Access denied".to_string();
+    }
+    if lower.contains("0x80070002")
+        || lower.contains("0x80070003")
+        || lower.contains("cannot find the file")
+        || lower.contains("cannot find the path")
+    {
+        return "File or folder not found".to_string();
+    }
+    if lower.contains("0x800700ce") || lower.contains("too long") {
+        return "Path too long for Recycle Bin".to_string();
+    }
+    if lower.contains("0x80270023") || lower.contains("too large for the recycle bin") {
+        return "Too large for Recycle Bin".to_string();
+    }
+
+    if let Some(desc_idx) = raw.find("description: \"") {
+        let rest = &raw[desc_idx + "description: \"".len()..];
+        if let Some(end_idx) = rest.rfind('"') {
+            let desc = &rest[..end_idx];
+            if let Some(last_colon) = desc.rfind(": ") {
+                return desc[last_colon + 2..].trim().to_string();
+            }
+            return desc.trim().to_string();
+        }
+    }
+
+    raw.to_string()
+}
+
+fn deletion_progress_ratio(
+    completed: u64,
+    total_count: u64,
+    processed_bytes: u64,
+    total_bytes: u64,
+) -> f32 {
+    if total_bytes > 0 {
+        (processed_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0) as f32
+    } else if total_count > 0 {
+        (completed as f32 / total_count as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{deletion_progress_ratio, format_rejection_reason};
+
+    #[test]
+    fn format_rejection_reason_summarizes_common_windows_errors() {
+        let in_use = r#"Error during a `trash` operation: Os { code: -2144927704, description: "windows error: C:\foo\bar: the destination is in use by another process (0x80270028)" }"#;
+        assert_eq!(format_rejection_reason(in_use), "In use by another process");
+
+        let denied = "Os { code: -2147024891, description: \"Access is denied. (0x80070005)\" }";
+        assert_eq!(format_rejection_reason(denied), "Access denied");
+
+        let unknown = r#"Error during a `trash` operation: Os { code: 123, description: "windows error: C:\foo: unexpected disk error" }"#;
+        assert_eq!(format_rejection_reason(unknown), "unexpected disk error");
+    }
+
+    #[test]
+    fn ratio_uses_bytes_when_total_bytes_nonzero() {
+        // 1 of 1,682 items, but 4.34 GB of 15.7 GB already processed (~27.6%).
+        let ratio = deletion_progress_ratio(1, 1682, 4_340_000_000, 15_700_000_000);
+        assert!((ratio - 0.2764).abs() < 0.001);
+    }
+
+    #[test]
+    fn ratio_falls_back_to_item_count_when_total_bytes_is_zero() {
+        let ratio = deletion_progress_ratio(3, 10, 0, 0);
+        assert!((ratio - 0.3).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn ratio_clamps_to_unit_interval() {
+        assert_eq!(deletion_progress_ratio(0, 0, 0, 0), 0.0);
+        assert_eq!(deletion_progress_ratio(5, 4, 200, 100), 1.0);
+    }
 }

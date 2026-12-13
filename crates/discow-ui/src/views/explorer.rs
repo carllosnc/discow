@@ -137,12 +137,20 @@ impl DiscowApp {
                 let Some(tree) = &app.tree else {
                     return Vec::new();
                 };
+                let can_delete = !app.is_deleting && !app.has_active_scans();
                 let mut rendered = Vec::with_capacity(range.len());
                 for idx in range {
                     let Some(&row) = rows.get(idx) else {
                         continue;
                     };
-                    rendered.push(render_explorer_row(idx, row, tree, scope_bytes, cx));
+                    rendered.push(render_explorer_row(
+                        idx,
+                        row,
+                        tree,
+                        scope_bytes,
+                        can_delete,
+                        cx,
+                    ));
                 }
                 rendered
             }),
@@ -180,6 +188,7 @@ fn render_explorer_row(
     row: ExplorerRow,
     tree: &SizeTree,
     scope_bytes: u64,
+    can_delete: bool,
     cx: &mut Context<DiscowApp>,
 ) -> impl IntoElement + use<> {
     let node_id = row.node_id;
@@ -313,32 +322,35 @@ fn render_explorer_row(
         );
 
     if !is_readonly {
-        actions = actions.child(
-            div()
-                .id(SharedString::from(format!("explorer-trash-{idx}")))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_3()
-                .py(px(3.0))
-                .rounded(px(999.0))
-                .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
-                .text_size(DiscowTheme::text_xs())
-                .text_color(DiscowTheme::color(DiscowTheme::TEXT_MUTED))
+        let trash_color = if can_delete {
+            DiscowTheme::color(DiscowTheme::TEXT_MUTED)
+        } else {
+            DiscowTheme::color(DiscowTheme::TEXT_DIM)
+        };
+        let mut trash_btn = div()
+            .id(SharedString::from(format!("explorer-trash-{idx}")))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py(px(3.0))
+            .rounded(px(999.0))
+            .bg(DiscowTheme::color(DiscowTheme::BG_ACTIVE_ROW))
+            .text_size(DiscowTheme::text_xs())
+            .text_color(trash_color)
+            .child(icon(PhosphorIcon::Trash, 12.0, trash_color))
+            .child("Trash");
+        if can_delete {
+            trash_btn = trash_btn
                 .cursor_pointer()
                 .hover(|s| s.text_color(DiscowTheme::color(DiscowTheme::COLOR_DANGER)))
                 .on_click(cx.listener(move |app, _ev, _win, cx| {
                     cx.stop_propagation();
                     app.request_delete(node_id, cx);
-                }))
-                .child(icon(
-                    PhosphorIcon::Trash,
-                    12.0,
-                    DiscowTheme::color(DiscowTheme::TEXT_MUTED),
-                ))
-                .child("Trash"),
-        );
+                }));
+        }
+        actions = actions.child(trash_btn);
     }
 
     let mut row_el = div()
